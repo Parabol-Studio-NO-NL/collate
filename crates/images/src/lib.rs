@@ -588,6 +588,38 @@ pub struct CmykRaster {
     pub alpha: Option<Vec<u8>>,
 }
 
+/// A raster separated into named inks, 8 bits per ink (0 = no ink, 255 = solid), as PDF's
+/// DeviceN reads them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InkRaster {
+    pub width: u32,
+    pub height: u32,
+    /// The inks in sample order.
+    pub inks: Vec<RasterInk>,
+    /// One sample per ink for each pixel, row by row: `width * height * inks.len()` bytes.
+    pub samples: Vec<u8>,
+    /// Straight alpha, `width * height` bytes; `None` when the image is opaque.
+    pub alpha: Option<Vec<u8>>,
+}
+
+/// An ink of an [`InkRaster`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum RasterInk {
+    /// A process ink: 0 cyan, 1 magenta, 2 yellow, 3 black.
+    Process(u8),
+    /// A spot ink and the CMYK values (0–255) that stand in for it on a printer without it.
+    Spot { name: String, cmyk: [u8; 4] },
+}
+
+/// The ink plates of a Photoshop CMYK file with spot channels: the process inks it uses and each
+/// spot channel. `None` for any other file, which prints as its composite.
+pub fn decode_psd_inks(bytes: &[u8]) -> Option<InkRaster> {
+    if !is_psd(bytes) || too_large_to_decode(bytes) {
+        return None;
+    }
+    psd::inks(bytes)
+}
+
 /// The TIFF page that decoding opens; `None` for other formats.
 pub(crate) fn default_tiff_page(bytes: &[u8]) -> Option<craft_image_codecs::TiffPage> {
     let mut info = craft_image_codecs::tiff_info(bytes).ok()?;
