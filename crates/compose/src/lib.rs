@@ -2954,15 +2954,12 @@ fn shape_paragraph(input: ParagraphShapeInput<'_, '_>) -> ShapedParagraph {
     let mut label_aligned = 0usize;
     let mut label_tab = false;
     if let Some(label) = &list_label {
-        let mut chars = label_chars(doc, pp, base_chars);
-        // The number is drawn in the Digits of the paragraph's first run, so Persian text
-        // gets Persian numbers whether Digits is set on the paragraph style or on the text
-        // (unless the number's character style sets its own).
-        if chars.digits == base_chars.digits
-            && let Some((_, fmt)) = story.runs().find(|(rr, _)| rr.end > prange.start && rr.start < prange.end)
-        {
-            chars.digits = doc.styles.resolve_char(base_chars, fmt).digits;
-        }
+        // The label takes the formatting of the paragraph's first character (its font, size,
+        // colour and Digits, so Persian text gets Persian numbers), under the bullet's or
+        // number's own character style when one is set.
+        let first =
+            story.runs().find(|(rr, _)| rr.end > prange.start && rr.start < prange.end).map(|(_, fmt)| doc.styles.resolve_char(base_chars, fmt));
+        let chars = label_chars(doc, pp, first.as_ref().unwrap_or(base_chars));
         let n = prepend_label(db, &mut sp.glyphs, label, prange.start, &chars, label_env, &mut table);
         for g in sp.glyphs.iter_mut().take(n) {
             g.list_label = true;
@@ -5883,8 +5880,8 @@ fn place_drop_cap(dc: &DropCap, at: f64, rtl: bool) -> Vec<PlacedGlyph> {
     out
 }
 
-/// The character attributes of a list label: the paragraph's, under the bullet's or number's
-/// character style, in the bullet font.
+/// The character attributes of a list label: `base` (the paragraph's first character), under the
+/// bullet's or number's character style, in the bullet font.
 fn label_chars(doc: &Document, pp: &ParaProps, base: &designcraft_doc::CharProps) -> designcraft_doc::CharProps {
     let bullets = pp.list_type == designcraft_doc::ListType::Bullets;
     let style = if bullets { &pp.bullet_char_style } else { &pp.number_char_style };

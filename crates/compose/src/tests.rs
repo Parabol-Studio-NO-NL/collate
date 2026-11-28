@@ -4930,13 +4930,25 @@ fn a_visible_frame_stroke_insets_the_text() {
 #[test]
 fn list_labels_do_not_raise_the_ascent_first_baseline() {
     use designcraft_doc::{CharAttrs, ListType};
-    // The paragraph's own character size (the label's) is 40 pt; its text is 10 pt (Source Sans 3:
-    // typo ascender 1 em).
+    // The label's character style makes it 40 pt; the text is 10 pt (Source Sans 3: typo
+    // ascender 1 em).
     let line = |text: &str, list: ListType| {
-        let (mut d, sid, _) = doc_with(text, Rect::new(36.0, 36.0, 300.0, 300.0), ParaAttrs { list_type: Some(list), ..Default::default() });
+        let para = ParaAttrs {
+            list_type: Some(list),
+            bullet_char_style: Some("Big label".into()),
+            number_char_style: Some("Big label".into()),
+            ..Default::default()
+        };
+        let (mut d, sid, _) = doc_with(text, Rect::new(36.0, 36.0, 300.0, 300.0), para);
+        std::sync::Arc::make_mut(&mut d.styles).character.push(designcraft_doc::CharacterStyle {
+            name: "Big label".into(),
+            based_on: None,
+            chars: CharAttrs { size: Some(40.0), ..Default::default() },
+            shortcut: String::new(),
+        });
         let st = d.story_mut(sid).unwrap();
         for p in &mut st.paras {
-            p.chars = CharAttrs { font_family: Some("Source Sans 3".into()), size: Some(40.0), ..Default::default() };
+            p.chars = CharAttrs { font_family: Some("Source Sans 3".into()), ..Default::default() };
         }
         st.format_chars(0..text.len(), |f| f.over.size = Some(10.0));
         let l = compose_story(&d, sid, &ComposeOptions::default()).frames[0].lines[0].clone();
@@ -4955,6 +4967,28 @@ fn list_labels_do_not_raise_the_ascent_first_baseline() {
     let (eb, _, _) = line("", ListType::None);
     let (ebl, _, _) = line("", ListType::Bullets);
     assert!((ebl - eb).abs() < 1e-6, "{ebl} vs {eb}");
+}
+
+#[test]
+fn a_list_label_follows_the_size_of_its_paragraph_text() {
+    use designcraft_doc::ListType;
+    // Text set to 30 pt locally, over a 12 pt paragraph: the number grows with it.
+    let label_height = |size: Option<f64>| {
+        let text = "Numbered item";
+        let (mut d, sid, _) =
+            doc_with(text, Rect::new(36.0, 36.0, 400.0, 300.0), ParaAttrs { list_type: Some(ListType::Numbers), ..Default::default() });
+        if let Some(size) = size {
+            d.story_mut(sid).unwrap().format_chars(0..text.len(), |f| f.over.size = Some(size));
+        }
+        let layout = compose_story(&d, sid, &ComposeOptions::default());
+        let line = &layout.frames[0].lines[0];
+        let label: Vec<_> = line.glyphs.iter().filter(|g| g.list_label).collect();
+        assert!(!label.is_empty());
+        label.iter().map(|g| layout.styles[g.style as usize].size).fold(0.0_f64, f64::max)
+    };
+    let plain = label_height(None);
+    let large = label_height(Some(30.0));
+    assert!(large > plain * 2.0, "{large} vs {plain}");
 }
 
 #[test]
