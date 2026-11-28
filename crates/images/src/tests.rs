@@ -411,6 +411,68 @@ fn psd_composite_decodes() {
     assert_eq!(img.get_pixel(1, 0).0, [0, 255, 0, 255]);
 }
 
+/// A 4×1 CMYK file separated into spot inks, as a separation tool writes it: empty process
+/// plates, then a saved selection, a blue spot and a pink spot (stored inverted, 255 = no ink).
+/// Pixel 0 has no ink, 1 blue, 2 pink, 3 both; the selection covers every pixel.
+fn spot_separated_psd() -> Vec<u8> {
+    let mut b = Vec::new();
+    b.extend(b"8BPS");
+    b.extend(1u16.to_be_bytes());
+    b.extend([0u8; 6]);
+    b.extend(7u16.to_be_bytes()); // channels
+    b.extend(1u32.to_be_bytes()); // height
+    b.extend(4u32.to_be_bytes()); // width
+    b.extend(8u16.to_be_bytes()); // depth
+    b.extend(4u16.to_be_bytes()); // CMYK
+    b.extend(0u32.to_be_bytes()); // colour mode data
+    let mut res = Vec::new();
+    let mut resource = |id: u16, data: Vec<u8>| {
+        res.extend(b"8BIM");
+        res.extend(id.to_be_bytes());
+        res.extend([0, 0]);
+        res.extend((data.len() as u32).to_be_bytes());
+        let odd = data.len() % 2 == 1;
+        res.extend(data);
+        if odd {
+            res.push(0);
+        }
+    };
+    let names = ["Selection", "Blue", "Pink"];
+    resource(1006, names.iter().flat_map(|n| std::iter::once(n.len() as u8).chain(n.bytes())).collect());
+    // DisplayInfo, version 1: Lab colours (space 7), L × 100 and signed a, b × 100.
+    let mut display = 1u32.to_be_bytes().to_vec();
+    let lab = |l: i16, a: i16, b: i16| [7i16, l * 100, a * 100, b * 100, 0].iter().flat_map(|v| v.to_be_bytes()).collect::<Vec<_>>();
+    for (colour, kind) in [(lab(0, 0, 0), 0u8), (lab(37, 11, -45), 2), (lab(57, 71, -18), 2)] {
+        display.extend(colour);
+        display.extend(100u16.to_be_bytes());
+        display.push(kind);
+    }
+    resource(1077, display);
+    b.extend((res.len() as u32).to_be_bytes());
+    b.extend(res);
+    b.extend(0u32.to_be_bytes()); // layer and mask info
+    b.extend(0u16.to_be_bytes()); // raw
+    b.extend([255; 16]); // empty C, M, Y, K
+    b.extend([0; 4]); // the selection
+    b.extend([255, 0, 255, 0]); // blue
+    b.extend([255, 255, 0, 0]); // pink
+    b
+}
+
+/// A file whose image is only in spot channels shows each ink in its colour, and overlapping
+/// inks print over each other. A saved selection is not ink.
+#[test]
+fn psd_spot_channels_print_in_their_ink_colours() {
+    let img = decode_rgba(&spot_separated_psd()).unwrap();
+    let [paper, blue, pink, both] = [0, 1, 2, 3].map(|x| img.get_pixel(x, 0).0);
+    assert!(paper[..3].iter().all(|&v| v > 245), "no ink is paper white: {paper:?}");
+    assert!(blue[2] > blue[0] + 40 && blue[2] < 245, "blue ink: {blue:?}");
+    assert!(pink[0] > pink[1] + 60, "pink ink: {pink:?}");
+    let lum = |p: [u8; 4]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
+    assert!(lum(both) < lum(blue) && lum(both) < lum(pink), "overprinted inks are darker than either: {both:?}");
+    assert!(img.pixels().all(|p| p.0[3] == 255));
+}
+
 fn tiff_of<C: tiff::encoder::colortype::ColorType>(w: u32, h: u32, px: &[C::Inner], alpha: bool) -> Vec<u8>
 where
     [C::Inner]: tiff::encoder::TiffValue,
