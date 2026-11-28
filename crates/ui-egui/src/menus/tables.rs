@@ -212,6 +212,7 @@ pub const MENUS: &[(&str, &[&str])] = &[
             ">Bulleted & Numbered Lists",
             "cmd:list.bullets",
             "cmd:list.numbers",
+            "ui:app.bulletsNumberingDialog",
             "-",
             "cmd:list.define",
             "<",
