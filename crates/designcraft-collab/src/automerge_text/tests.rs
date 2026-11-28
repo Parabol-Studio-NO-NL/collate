@@ -247,3 +247,36 @@ fn comment_anchors_require_exact_boundaries_known_history_and_bounded_wire_data(
     let oversized = serde_json::json!({"heads": "A".repeat(4096), "start": 0, "end": 2});
     assert!(serde_json::from_value::<AutomergeCommentAnchor>(oversized).is_err());
 }
+
+#[test]
+fn imported_layout_text_with_full_formatting_and_forced_breaks_is_editable() {
+    use designcraft_doc::GridAlign;
+
+    // An imported layout sets overrides beyond the original shared set, including an
+    // explicit "automatic" value, and breaks lines inside a paragraph.
+    let mut seed = seeded("Looking\u{2028}Sideways\nPage \u{E000}");
+    seed.format_paras(0..seed.len(), |format| {
+        format.para.grid_align = Some(GridAlign::AllLines);
+        format.para.hyph_zone = Some(27.72);
+    });
+    seed.format_chars(0..7, |format| {
+        format.over.fill = Some("[Paper]".into());
+        format.over.stroke_weight = Some(1.0934);
+        format.over.kenten_size = Some(None);
+    });
+    let styles = Styles::default();
+    let mut alice = AutomergeText::seed(&seed, &styles, ALICE).unwrap();
+    let mut bob = AutomergeText::seed(&seed, &styles, BOB).unwrap();
+    let mut projected = seed.clone();
+    alice.project(&mut projected, &styles).unwrap();
+    assert_eq!((&projected.chars, &projected.paras), (&seed.chars, &seed.paras), "seeding keeps every attribute");
+
+    let mut edited = seed.clone();
+    edited.insert(0, "X");
+    edited.format_chars(0..1, |format| format.over.baseline_shift = Some(2.0));
+    let bytes = change(&mut alice, &seed, &edited, &styles);
+    bob.apply_changes(ALICE, &bytes, &styles).unwrap();
+    let mut received = seed.clone();
+    bob.project(&mut received, &styles).unwrap();
+    assert_eq!((&received.text, &received.chars, &received.paras), (&edited.text, &edited.chars, &edited.paras));
+}

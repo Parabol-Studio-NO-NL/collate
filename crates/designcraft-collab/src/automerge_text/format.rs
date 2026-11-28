@@ -8,16 +8,15 @@ use automerge::{
 use designcraft_doc::{BASIC_PARAGRAPH, CharFormat, NO_CHAR_STYLE, ParaFormat, Styles};
 use serde_json::{Map, Value};
 
-use crate::{
-    Error,
-    text::{BasicTextFormat, paragraph::ParagraphFormat},
-};
+use crate::{Error, text::BasicTextFormat};
 
 pub(super) const CHARACTER: &str = "char:";
 pub(super) const FOLLOWING_PARAGRAPH: &str = "next:";
 pub(super) const FIRST_PARAGRAPH: &str = "first:";
 pub(super) const EMPTY_CHARACTER: &str = "empty:";
-const MAX_FORMAT_VALUE: usize = 1024;
+const MAX_FORMAT_VALUE: usize = 16 * 1024;
+/// Character overrides beyond the original shared set, one native field per key.
+const CHARACTER_OVERRIDES: &str = "over/";
 const PARAGRAPH_GROUPS: [&str; 2] = ["para", "chars"];
 const CHARACTER_PROPERTIES: &[&str] = &["style", "font_family", "font_style", "size", "tracking", "underline", "strikethrough"];
 const PARAGRAPH_PROPERTIES: &[&str] = &[
@@ -42,7 +41,16 @@ pub(super) struct Properties(BTreeMap<String, String>);
 
 impl Properties {
     pub(super) fn characters(format: &CharFormat, styles: &Styles) -> Result<Self, Error> {
-        let basic = BasicTextFormat::from_char_format(format)?;
+        let over = &format.over;
+        let basic = BasicTextFormat {
+            style: format.style.clone(),
+            font_family: over.font_family.clone(),
+            font_style: over.font_style.clone(),
+            size: over.size,
+            tracking: over.tracking,
+            underline: over.underline,
+            strikethrough: over.strikethrough,
+        };
         basic.validate(styles)?;
         let Value::Object(props) = serde_json::to_value(basic).map_err(|_| invalid_format())? else {
             return Err(invalid_format());
@@ -53,11 +61,28 @@ impl Properties {
                 properties.put(key, &value)?;
             }
         }
+        // Every other override (colour, baseline shift, OpenType features, …) crosses as its native field.
+        let mut rest = over.clone();
+        rest.font_family = None;
+        rest.font_style = None;
+        rest.size = None;
+        rest.tracking = None;
+        rest.underline = None;
+        rest.strikethrough = None;
+        let Value::Object(fields) = serde_json::to_value(&rest).map_err(|_| invalid_format())? else {
+            return Err(invalid_format());
+        };
+        // A serialized null is meaningful here: some overrides distinguish "set to automatic" from unset.
+        for (field, value) in fields {
+            properties.put(format!("{CHARACTER_OVERRIDES}{field}"), &value)?;
+        }
         Ok(properties)
     }
 
     pub(super) fn paragraph(format: &ParaFormat, styles: &Styles) -> Result<Self, Error> {
-        ParagraphFormat::from_doc(format, styles)?;
+        if format.style != BASIC_PARAGRAPH && styles.para(&format.style).is_none() {
+            return Err(Error::UnknownResource);
+        }
         let mut properties = Self::default();
         let Value::Object(props) = serde_json::to_value(format).map_err(|_| invalid_format())? else {
             return Err(invalid_format());
@@ -94,10 +119,29 @@ impl Properties {
         if self.is_empty() {
             return Ok(CharFormat::default());
         }
-        let json = self.values()?;
-        let basic: BasicTextFormat = serde_json::from_value(Value::Object(json)).map_err(|_| invalid_format())?;
+        let mut basic_fields = Map::new();
+        let mut overrides = Map::new();
+        for (key, value) in self.values()? {
+            if let Some(field) = key.strip_prefix(CHARACTER_OVERRIDES) {
+                overrides.insert(field.to_owned(), value);
+            } else {
+                basic_fields.insert(key, value);
+            }
+        }
+        let basic: BasicTextFormat = serde_json::from_value(Value::Object(basic_fields)).map_err(|_| invalid_format())?;
         basic.validate(styles)?;
-        let format = basic.to_char_format();
+        let mut format = basic.to_char_format();
+        if !overrides.is_empty() {
+            let Value::Object(mut over) = serde_json::to_value(&format.over).map_err(|_| invalid_format())? else {
+                return Err(invalid_format());
+            };
+            for (field, value) in overrides {
+                if over.insert(field, value).is_some() {
+                    return Err(invalid_format());
+                }
+            }
+            format.over = serde_json::from_value(Value::Object(over)).map_err(|_| invalid_format())?;
+        }
         if Self::characters(&format, styles)? != *self {
             return Err(invalid_format());
         }
@@ -216,8 +260,15 @@ impl Properties {
 pub(super) fn validate_property(name: &str, value: Option<&ScalarValue>, prefix: &str, styles: &Styles) -> Result<(), Error> {
     let key = name.strip_prefix(prefix).ok_or_else(invalid_format)?;
     let character = prefix == CHARACTER || prefix == EMPTY_CHARACTER;
-    let allowed = if character { CHARACTER_PROPERTIES } else { PARAGRAPH_PROPERTIES };
-    if !allowed.contains(&key) {
+    let allowed = if character {
+        CHARACTER_PROPERTIES.contains(&key) || key.strip_prefix(CHARACTER_OVERRIDES).is_some_and(|field| !field.is_empty())
+    } else {
+        PARAGRAPH_PROPERTIES.contains(&key)
+            || PARAGRAPH_GROUPS
+                .iter()
+                .any(|group| key.strip_prefix(group).and_then(|rest| rest.strip_prefix('/')).is_some_and(|field| !field.is_empty()))
+    };
+    if !allowed {
         return Err(invalid_format());
     }
     if let Some(value) = value.filter(|value| !value.is_null()) {
