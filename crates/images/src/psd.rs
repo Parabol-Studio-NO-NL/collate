@@ -1,14 +1,16 @@
 //! Photoshop's merged composite, decoded by the shared PSD implementation and colour managed by
 //! DesignCraft for its active display profile. Spot channels print over the composite in their
 //! ink colours, so a file separated into spot inks (with empty process plates) shows its image.
+//! For print, [`inks`] keeps those plates: the process inks a file uses and each spot channel
+//! under its own name.
 
 use craft_psd::header::ColorMode;
 
 use designcraft_color::Color;
-use designcraft_color::cms::Lab;
-use designcraft_color::cms::lab::lab_to_srgb;
+use designcraft_color::cms::lab::{lab_to_srgb, srgb_to_lab};
+use designcraft_color::cms::{Intent, Lab};
 
-use crate::CmykRaster;
+use crate::{CmykRaster, InkRaster, RasterInk};
 use crate::colour::{DisplayColour, Pixels, to_display_rgba};
 
 /// The largest decoded raster in RGBA bytes.
@@ -42,10 +44,62 @@ pub(crate) fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     Some(overprint(rgba, &file, &decoded, &spots))
 }
 
-/// A spot channel of the merged image and the display colour of its ink.
+/// A spot channel of the merged image, its ink's name, display colour and CMYK equivalent.
 struct SpotInk {
     channel: usize,
+    name: String,
     rgb: [f32; 3],
+    cmyk: [f32; 4],
+}
+
+/// The ink plates of a CMYK file with spot channels: each process plate holding ink, then each
+/// spot channel. `None` for other files, which print as their composite.
+pub(crate) fn inks(bytes: &[u8]) -> Option<InkRaster> {
+    let (file, _) = craft_psd::PsdFile::from_bytes_salvaging(bytes).ok()?;
+    let header = &file.header;
+    if header.color_mode != ColorMode::Cmyk || !matches!(header.depth, 8 | 16) {
+        return None;
+    }
+    let spots = spot_inks(&file);
+    if spots.is_empty() {
+        return None;
+    }
+    let pixels = usize::try_from(header.width).ok()?.checked_mul(usize::try_from(header.height).ok()?)?;
+    let decoded = file.decode_merged().ok()?;
+    let plane = header.row_bytes().checked_mul(usize::try_from(header.height).ok()?)?;
+    let depth = header.depth;
+    let ink = |channel: usize, pixel: usize| sample(&decoded, depth, plane, channel, pixel).map(|v| 255 - v);
+    let process: Vec<usize> = (0..4).filter(|&c| (0..pixels).any(|p| ink(c, p).is_some_and(|v| v > 0))).collect();
+    let channels: Vec<usize> = process.iter().copied().chain(spots.iter().map(|spot| spot.channel)).collect();
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(pixels.checked_mul(channels.len())?).ok()?;
+    for p in 0..pixels {
+        for &channel in &channels {
+            samples.push(ink(channel, p)?);
+        }
+    }
+    let alpha = if file.merged_has_alpha() { Some((0..pixels).map(|p| sample(&decoded, depth, plane, 4, p)).collect::<Option<Vec<u8>>>()?) } else { None };
+    let alpha = alpha.filter(|alpha| alpha.iter().any(|&v| v < 255));
+    let quantise = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let inks = process
+        .iter()
+        .map(|&c| RasterInk::Process(c as u8))
+        .chain(spots.into_iter().map(|spot| RasterInk::Spot { name: spot.name, cmyk: spot.cmyk.map(quantise) }))
+        .collect();
+    Some(InkRaster { width: header.width, height: header.height, inks, samples, alpha })
+}
+
+/// One 8-bit sample of `channel` at `pixel`, as stored (255 = no ink for CMYK and spots).
+fn sample(decoded: &[u8], depth: u16, plane: usize, channel: usize, pixel: usize) -> Option<u8> {
+    let at = channel.checked_mul(plane)?.checked_add(pixel.checked_mul(usize::from(depth / 8))?)?;
+    match depth {
+        8 => decoded.get(at).copied(),
+        16 => {
+            let v = u16::from_be_bytes(decoded.get(at..at.checked_add(2)?)?.try_into().ok()?);
+            Some(((u32::from(v) * 255 + 32_767) / 65_535) as u8)
+        }
+        _ => None,
+    }
 }
 
 /// The spot channels named by the channel display info (resource 1077, else 1007). Its records
@@ -61,6 +115,7 @@ fn spot_inks(file: &craft_psd::PsdFile) -> Vec<SpotInk> {
         (None, Some(r)) => display_info(&r.data, false).collect(),
         (None, None) => return Vec::new(),
     };
+    let names = file.alpha_channel_names();
     let channels = usize::from(file.header.channels);
     let first_extra = usize::from(colour) + usize::from(file.merged_has_alpha());
     let Some(first) = channels.checked_sub(records.len()).filter(|&first| first >= usize::from(colour)) else {
@@ -77,7 +132,15 @@ fn spot_inks(file: &craft_psd::PsdFile) -> Vec<SpotInk> {
             if rgb.is_none() {
                 log::warn!("PSD spot channel {channel}: colour space {} is not supported; channel not shown", record.space);
             }
-            Some(SpotInk { channel, rgb: rgb? })
+            let rgb = rgb?;
+            // The names list the same channels as the records, when the file names each one.
+            let name = names
+                .get(channel - first)
+                .filter(|_| names.len() == records.len())
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| format!("Spot channel {}", channel + 1));
+            Some(SpotInk { channel, name, rgb, cmyk: ink_cmyk(record.space, record.components, rgb) })
         })
         .collect()
 }
@@ -96,6 +159,19 @@ fn ink_colour(space: u16, c: [u16; 4]) -> Option<[f32; 3]> {
         _ => return None,
     };
     rgb.iter().all(|v| v.is_finite()).then(|| rgb.map(|v| v.clamp(0.0, 1.0)))
+}
+
+/// The CMYK equivalent of a Photoshop colour record, for printers without the spot ink: its
+/// own values for CMYK, else through the working CMYK space.
+fn ink_cmyk(space: u16, c: [u16; 4], rgb: [f32; 3]) -> [f32; 4] {
+    let unit = |v: u16| f32::from(v) / 65_535.0;
+    let signed = |v: u16| f32::from(i16::from_be_bytes(v.to_be_bytes())) / 100.0;
+    let lab = match space {
+        2 => return [0, 1, 2, 3].map(|i| 1.0 - unit(c[i])),
+        7 => Lab { l: f32::from(c[0]) / 100.0, a: signed(c[1]), b: signed(c[2]) },
+        _ => srgb_to_lab(rgb),
+    };
+    designcraft_color::cms::active().lab_to_cmyk(lab, Intent::RelativeColorimetric).map(|v| if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 })
 }
 
 fn hsb_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
@@ -161,42 +237,20 @@ fn cmyk(file: &craft_psd::PsdFile, decoded: &[u8], pixels: usize) -> Option<Cmyk
     if decoded.len() < needed {
         return None;
     }
-    let alpha_plane = if file.merged_has_alpha() { Some(decoded.get(needed..needed.checked_add(plane)?)?) } else { None };
-    let sample = |channel: usize, pixel: usize| -> Option<u8> {
-        let bytes_per_sample = usize::from(header.depth / 8);
-        let at = channel.checked_mul(plane)?.checked_add(pixel.checked_mul(bytes_per_sample)?)?;
-        let value = match header.depth {
-            8 => *decoded.get(at)?,
-            16 => {
-                let v = u16::from_be_bytes(decoded.get(at..at.checked_add(2)?)?.try_into().ok()?);
-                ((u32::from(v) * 255 + 32_767) / 65_535) as u8
-            }
-            _ => return None,
-        };
-        Some(255 - value)
-    };
+    let depth = header.depth;
+    let has_alpha = file.merged_has_alpha();
     let mut inks = Vec::new();
     inks.try_reserve_exact(pixels.checked_mul(4)?).ok()?;
     let mut alpha = Vec::new();
-    if alpha_plane.is_some() {
+    if has_alpha {
         alpha.try_reserve_exact(pixels).ok()?;
     }
     for p in 0..pixels {
         for channel in 0..4 {
-            inks.push(sample(channel, p)?);
+            inks.push(255 - sample(decoded, depth, plane, channel, p)?);
         }
-        if let Some(plane) = alpha_plane {
-            let bytes_per_sample = usize::from(header.depth / 8);
-            let at = p.checked_mul(bytes_per_sample)?;
-            let a = match header.depth {
-                8 => *plane.get(at)?,
-                16 => {
-                    let v = u16::from_be_bytes(plane.get(at..at.checked_add(2)?)?.try_into().ok()?);
-                    ((u32::from(v) * 255 + 32_767) / 65_535) as u8
-                }
-                _ => return None,
-            };
-            alpha.push(a);
+        if has_alpha {
+            alpha.push(sample(decoded, depth, plane, 4, p)?);
         }
     }
     let alpha = alpha.iter().any(|&a| a < 255).then_some(alpha);

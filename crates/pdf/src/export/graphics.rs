@@ -1,5 +1,7 @@
 use super::common::{device, tf, to_path};
-use super::images::{CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, cmyk_tiff, embedded_icc, jpeg, lossless, recompress};
+use super::images::{
+    CMYK_FALLBACK_WARNING, ConvertedImage, RasterMode, SPOT_FALLBACK_WARNING, cmyk_tiff, embedded_icc, ink_image, jpeg, lossless, recompress,
+};
 use super::pipeline::{relabel_catalog_version, relabel_pdf_header};
 use super::*;
 
@@ -130,7 +132,30 @@ impl Exporter<'_> {
         }
         let mut warning = None;
         let mode = RasterMode::for_standard(self.opts.standard);
+        // A Photoshop file's spot channels print on their own plates. PDF/A exports are RGB only.
+        // Ink Manager aliases apply; a spot set to print as process makes the image a composite.
+        let inks = if self.rgb_only { None } else { designcraft_images::decode_psd_inks(&data) };
+        let inks = inks.and_then(|mut raster| {
+            for ink in &mut raster.inks {
+                if let designcraft_images::RasterInk::Spot { name, .. } = ink {
+                    let (target, process) = crate::inks::spot_output(self.doc, &self.inks, name);
+                    if process {
+                        return None;
+                    }
+                    *name = target.to_owned();
+                }
+            }
+            Some(raster)
+        });
         let img = match fmt {
+            _ if let Some(raster) = inks => match ink_image(raster, mode) {
+                Some(img) => Some(img),
+                None => {
+                    warning = Some(SPOT_FALLBACK_WARNING);
+                    self.warn(format!("{}: {SPOT_FALLBACK_WARNING}", asset.name));
+                    lossless(&data, fmt, mode)
+                }
+            },
             Some(craft_image_codecs::Format::Jpeg) => jpeg(data.clone().into(), || embedded_icc(&data), mode),
             // A CMYK TIFF keeps its ink values (`image` decodes it to RGB, and 100% K would print
             // as four-colour black). PDF/A exports are RGB only.

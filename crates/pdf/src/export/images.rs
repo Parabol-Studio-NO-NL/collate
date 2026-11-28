@@ -158,6 +158,61 @@ pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode) -> Option<Image> {
     Image::from_custom(CmykImage(Arc::new(r)), mode.interpolate).ok()
 }
 
+/// Why a Photoshop file's spot channels print as a composite instead of as their own inks.
+pub(super) const SPOT_FALLBACK_WARNING: &str = "its spot channels print as a colour composite: their names can't be PDF inks (more than 32 inks, a name used twice, or a process ink's name)";
+
+/// A raster's process and spot plates as a DeviceN image, each spot under its own name, so
+/// each prints on its own separation. The samples are ink values and are written unchanged.
+#[derive(Clone, Hash)]
+pub(super) struct InkImage {
+    raster: Arc<designcraft_images::InkRaster>,
+    space: krilla::color::device_n::DeviceNSpace,
+}
+
+impl krilla::image::CustomImage for InkImage {
+    fn color_channel(&self) -> &[u8] {
+        &self.raster.samples
+    }
+    fn alpha_channel(&self) -> Option<&[u8]> {
+        self.raster.alpha.as_deref()
+    }
+    fn bits_per_component(&self) -> krilla::image::BitsPerComponent {
+        krilla::image::BitsPerComponent::Eight
+    }
+    fn size(&self) -> (u32, u32) {
+        (self.raster.width, self.raster.height)
+    }
+    fn icc_profile(&self) -> Option<&[u8]> {
+        None
+    }
+    fn color_space(&self) -> krilla::image::ImageColorspace {
+        krilla::image::ImageColorspace::DeviceN
+    }
+    fn device_n_space(&self) -> Option<krilla::color::device_n::DeviceNSpace> {
+        Some(self.space.clone())
+    }
+}
+
+/// The plates of a Photoshop file with spot channels as one image. `None` when the inks don't
+/// fit one DeviceN space or the raster doesn't match its size.
+pub(super) fn ink_image(raster: designcraft_images::InkRaster, mode: RasterMode) -> Option<Image> {
+    use designcraft_images::RasterInk;
+    use krilla::color::device_n::{Colorant, DeviceNSpace, Process};
+    let colorants = raster.inks.iter().map(|ink| match ink {
+        RasterInk::Process(i) => Process::ALL.get(usize::from(*i)).copied().map(Colorant::Process),
+        RasterInk::Spot { name, cmyk: [c, m, y, k] } => {
+            Some(Colorant::Spot { name: name.clone(), alternate: krilla::color::cmyk::Color::new(*c, *m, *y, *k) })
+        }
+    });
+    let space = DeviceNSpace::new(colorants.collect::<Option<Vec<_>>>()?)?;
+    // krilla panics when the channel lengths don't match the size.
+    let pixels = usize::try_from(raster.width).ok()?.checked_mul(usize::try_from(raster.height).ok()?)?;
+    if raster.samples.len() != pixels.checked_mul(raster.inks.len())? || raster.alpha.as_ref().is_some_and(|a| a.len() != pixels) {
+        return None;
+    }
+    Image::from_custom(InkImage { raster: Arc::new(raster), space }, mode.interpolate).ok()
+}
+
 #[cfg(test)]
 thread_local! {
     /// Rasters `recompress` has decoded on this thread.
@@ -530,6 +585,128 @@ mod eps_tests {
                 .collect();
             assert_eq!(images, vec![("DeviceCMYK".to_string(), pixels.clone())], "{standard:?}");
         }
+    }
+
+    /// A 4×1 CMYK Photoshop file separated into two spot inks with empty process plates, as a
+    /// separation tool writes it (stored inverted, 255 = no ink): pixel 0 has no ink, 1 blue,
+    /// 2 pink, 3 both.
+    fn spot_separated_psd() -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(b"8BPS");
+        b.extend(1u16.to_be_bytes());
+        b.extend([0u8; 6]);
+        b.extend(6u16.to_be_bytes()); // channels
+        b.extend(1u32.to_be_bytes()); // height
+        b.extend(4u32.to_be_bytes()); // width
+        b.extend(8u16.to_be_bytes()); // depth
+        b.extend(4u16.to_be_bytes()); // CMYK
+        b.extend(0u32.to_be_bytes()); // colour mode data
+        let mut res = Vec::new();
+        for (id, data) in [
+            (1006u16, [&[4u8][..], b"Blue", &[4], b"Pink"].concat()),
+            // DisplayInfo, version 1: Lab colours (space 7), L × 100, signed a and b × 100, spot.
+            (1077, {
+                let mut d = 1u32.to_be_bytes().to_vec();
+                for lab in [[3700i16, 1100, -4500], [5700, 7100, -1800]] {
+                    for v in [7, lab[0], lab[1], lab[2], 0, 100] {
+                        d.extend(v.to_be_bytes());
+                    }
+                    d.push(2);
+                }
+                d
+            }),
+        ] {
+            res.extend(b"8BIM");
+            res.extend(id.to_be_bytes());
+            res.extend([0, 0]);
+            res.extend((data.len() as u32).to_be_bytes());
+            let odd = data.len() % 2 == 1;
+            res.extend(data);
+            if odd {
+                res.push(0);
+            }
+        }
+        b.extend((res.len() as u32).to_be_bytes());
+        b.extend(res);
+        b.extend(0u32.to_be_bytes()); // layer and mask info
+        b.extend(0u16.to_be_bytes()); // raw
+        b.extend([255; 16]); // empty C, M, Y, K
+        b.extend([255, 0, 255, 0]); // blue
+        b.extend([255, 255, 0, 0]); // pink
+        b
+    }
+
+    /// Each spot channel of a placed Photoshop file prints on its own named plate, and empty
+    /// process plates add no ink. With an Ink Manager alias, a spot prints on the aliased plate.
+    #[test]
+    fn photoshop_spot_channels_print_on_their_own_plates() {
+        let mut doc = Document::new(&designcraft_doc::build::NewDocument::default());
+        let aid = AssetId(doc.alloc());
+        doc.assets.insert(
+            aid,
+            Arc::new(designcraft_doc::Asset {
+                id: aid,
+                name: "separated.psd".into(),
+                mime: "image/vnd.adobe.photoshop".into(),
+                data: designcraft_doc::AssetData::embedded(spot_separated_psd()),
+                pixels: Some((4, 1)),
+                ..Default::default()
+            }),
+        );
+        let mut item = Item::new(
+            designcraft_doc::ItemId(doc.alloc()),
+            doc.default_layer(),
+            designcraft_doc::Shape::Rectangle,
+            designcraft_geom::shapes::rectangle(Rect::new(72.0, 72.0, 472.0, 172.0)),
+        );
+        item.content = Content::Graphic(designcraft_doc::Graphic {
+            layer_options: None,
+            asset: aid,
+            size: (4.0, 1.0),
+            xf: Affine::translate((72.0, 72.0)) * Affine::scale(100.0),
+            auto_fit: Default::default(),
+            fit_align: 4,
+            crop: [0.0; 4],
+            clip: None,
+            wrap: Default::default(),
+            fill: Default::default(),
+        });
+        doc.insert_item(designcraft_doc::SpreadRef::Doc(0), item, None).unwrap();
+        let export = |doc: &Document, standard| {
+            let report = export_pdf_with_report(doc, &Cache::new(), &PdfOptions { standard, ..Default::default() }).unwrap();
+            assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+            let pdf = craft_pdf::syntax::Pdf::new(report.bytes.clone()).unwrap();
+            let samples: Vec<Vec<u8>> = pdf
+                .objects()
+                .into_iter()
+                .filter_map(|o| o.into_stream())
+                .filter(|s| s.dict().get::<Name>("Subtype").is_some_and(|n| n.as_str() == "Image"))
+                .map(|s| s.decoded().unwrap().into_owned())
+                .collect();
+            (String::from_utf8_lossy(&report.bytes).into_owned(), samples)
+        };
+        for standard in [Standard::None, Standard::PdfX4] {
+            let (text, samples) = export(&doc, standard);
+            assert!(text.contains("/DeviceN[/Blue/Pink]"), "{standard:?}: the image's inks are the two spots");
+            assert!(text.contains("/Separation/Blue/") && text.contains("/Separation/Pink/"));
+            assert_eq!(samples, vec![vec![0, 0, 255, 0, 0, 255, 255, 255]], "{standard:?}");
+        }
+
+        for name in ["Blue", "Riso Blue"] {
+            doc.swatches.push(designcraft_color::swatch::Swatch {
+                name: name.into(),
+                value: designcraft_color::swatch::SwatchValue::Color {
+                    color: designcraft_color::Color::cmyk(1.0, 0.5, 0.0, 0.0),
+                    color_type: designcraft_color::swatch::ColorType::Spot,
+                },
+                locked: false,
+                named: true,
+                hidden: false,
+            });
+        }
+        doc.inks.aliases.push(("Blue".into(), "Riso Blue".into()));
+        let (text, _) = export(&doc, Standard::None);
+        assert!(text.contains("/DeviceN[/Riso#20Blue/Pink]"), "the aliased spot prints on the alias's plate");
     }
 
     #[test]
