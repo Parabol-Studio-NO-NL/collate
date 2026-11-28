@@ -256,7 +256,7 @@ fn embedded_bytes(asset: &Asset) -> Option<&[u8]> {
     asset.data.embedded_bytes().map(|bytes| bytes.as_slice())
 }
 
-fn artwork_digest(asset: &Asset) -> Option<[u8; 32]> {
+pub(crate) fn artwork_digest(asset: &Asset) -> Option<[u8; 32]> {
     asset.data.shared_reference().map(|(digest, _)| digest).or_else(|| embedded_bytes(asset).map(|bytes| Sha256::digest(bytes).into()))
 }
 

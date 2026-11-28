@@ -1677,3 +1677,44 @@ mod version_handshake;
 mod restart;
 
 mod large_artwork;
+
+#[test]
+fn a_deleted_image_comes_back_with_shared_undo_and_goes_again_with_redo() {
+    let (seed, asset, item) = embedded_image_fixture();
+    let mut host = editor(&seed, "Host");
+    host.connect_collaboration(true).unwrap();
+    wait_for(&mut [&mut host], "host starts", |apps| room(apps[0]).invitation.is_some() && room(apps[0]).can_edit());
+    let invitation = room(&host).invitation.clone().unwrap();
+    let mut guest = editor(&seed, "Guest");
+    join(&mut guest, &invitation);
+    wait_for(&mut [&mut host, &mut guest], "guest joins", |apps| room(apps[1]).can_edit());
+
+    let original = document(&guest).item(item).unwrap().clone();
+    guest.run("selection.set", json!({"ids": [item.0]})).unwrap();
+    guest.run("edit.clear", json!({})).unwrap();
+    wait_for(&mut [&mut host, &mut guest], "guest deletes the image", |apps| {
+        apps.iter().all(|app| room(app).revision == 1) && room(apps[1]).pending.is_empty()
+    });
+    assert!(document(&host).item(item).is_none() && document(&guest).item(item).is_none());
+    assert_eq!(guest.shared_history_enabled("edit.undo"), Some(true));
+
+    guest.run("edit.undo", json!({})).unwrap();
+    wait_for(&mut [&mut host, &mut guest], "undo the deletion", |apps| {
+        apps.iter().all(|app| room(app).revision == 2) && room(apps[1]).pending.is_empty()
+    });
+    for app in [&host, &guest] {
+        let doc = document(app);
+        let restored = doc.spreads[0].items.iter().find(|candidate| candidate.graphic().is_some()).expect("the image is back");
+        assert_eq!(restored.bounds(), original.bounds());
+        assert_eq!(restored.graphic().unwrap().asset, asset);
+        assert_eq!(doc.spreads[0].items.len(), seed.spreads[0].items.len());
+    }
+
+    guest.run("edit.redo", json!({})).unwrap();
+    wait_for(&mut [&mut host, &mut guest], "redo the deletion", |apps| {
+        apps.iter().all(|app| room(app).revision == 3) && room(apps[1]).pending.is_empty()
+    });
+    for app in [&host, &guest] {
+        assert!(document(app).spreads[0].items.iter().all(|candidate| candidate.graphic().is_none()));
+    }
+}

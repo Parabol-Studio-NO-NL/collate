@@ -1176,8 +1176,8 @@ impl Room {
             return Err("The edit has an invalid revision or the room is full.".into());
         }
         proposal.validate_story_transaction_for_protocol(self.protocol)?;
-        if proposal.edits.iter().any(Operation::is_text_compensation) {
-            return Err("A text undo or redo must be requested through shared history.".into());
+        if proposal.edits.iter().any(Operation::is_compensation) {
+            return Err("An undo or redo must be requested through shared history.".into());
         }
         let correction = if let Some((original, inverse)) = self.resolve_history(actor, &proposal)? {
             proposal.edits = inverse;
