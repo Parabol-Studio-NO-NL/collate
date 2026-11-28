@@ -323,6 +323,23 @@ pub fn raster_dimensions(mime: &str, bytes: &[u8], max_pixels: u64, verify_body:
     Ok(dimensions)
 }
 
+/// The type and pixel size the bytes of a raster image actually have. A document can record
+/// another file's type or size, for example a stand-in kept for a missing linked original.
+pub fn raster_identity(bytes: &[u8]) -> Option<(&'static str, (u32, u32))> {
+    if designcraft_images::is_psd(bytes) {
+        return Some((PSD_MIME, designcraft_images::pixel_size(bytes)?));
+    }
+    let mime = match craft_image_codecs::detect(bytes)? {
+        Format::Png => "image/png",
+        Format::Jpeg => "image/jpeg",
+        Format::Gif => "image/gif",
+        Format::WebP => "image/webp",
+        Format::Tiff => "image/tiff",
+        _ => return None,
+    };
+    Some((mime, craft_image_codecs::probe_allocation_size(bytes).ok()?))
+}
+
 /// The pixel size of a readable raster image that is too large for a room, or `None` when it fits
 /// or is not a raster image a room shares.
 pub fn exceeds_room_limit(mime: &str, bytes: &[u8]) -> Option<(u32, u32)> {
