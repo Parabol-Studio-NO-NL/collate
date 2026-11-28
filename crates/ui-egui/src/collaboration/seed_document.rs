@@ -10,7 +10,7 @@ use craft_zip::{Archive, Compression, Limits, Writer, preflight};
 use designcraft_collab::RoomProtocol;
 use designcraft_collab::artwork::{
     BlobId, MAX_ARTWORK_BYTES, MAX_IMAGE_PIXELS, PDF_MIME, check_artwork_protocol, pdf_dimensions, raster_dimensions as image_dimensions,
-    raster_extension, valid_dimensions,
+    raster_extension, raster_identity, valid_dimensions,
 };
 use designcraft_doc::{Asset, AssetData, AssetId, Document, Proxy, Storage, StoryId};
 use serde::{Deserialize, Serialize};
@@ -614,8 +614,30 @@ pub(super) fn prepare_local_copy(doc: &mut Document) -> Result<(), String> {
             asset.link_relative = None;
             asset.link_hash = None;
         }
+        describe_embedded_bytes(asset);
     }
     Ok(())
+}
+
+/// A stand-in for a missing original can keep the original's recorded type and size.
+/// The room checks the bytes it sends, so record what they are.
+/// A stand-in placed for a PDF can be a raster preview; it then shares as that image.
+fn describe_embedded_bytes(asset: &mut Arc<Asset>) {
+    if asset.mime != PDF_MIME && raster_extension(&asset.mime).is_none() {
+        return;
+    }
+    let Some(bytes) = asset.data.embedded_bytes().filter(|bytes| !bytes.starts_with(b"%PDF-")) else { return };
+    let Some((mime, pixels)) = raster_identity(bytes) else { return };
+    if asset.mime != mime || asset.pixels != Some(pixels) {
+        let asset = Arc::make_mut(asset);
+        if asset.mime == PDF_MIME {
+            asset.page = 0;
+            asset.pdf_crop = Default::default();
+            asset.pdf_box = None;
+        }
+        asset.mime = mime.to_owned();
+        asset.pixels = Some(pixels);
+    }
 }
 
 fn validate_model(doc: &Document, protocol: RoomProtocol) -> Result<(), String> {
@@ -989,5 +1011,31 @@ mod tests {
         let linked_model = model_bytes(&doc).unwrap();
         let linked_bundle = with_members(&encoded, &[("document.json", &linked_model)], Some("document.json"));
         assert_eq!(decode(&linked_bundle), Err(UNSUPPORTED_LINKS.into()));
+    }
+
+    #[test]
+    fn a_stand_in_for_a_missing_original_shares_as_the_image_it_holds() {
+        use super::{PDF_MIME, RoomProtocol, check_artwork_for_room, prepare_local_copy};
+
+        let (mut doc, asset, _) = embedded_image_fixture();
+        // The document still records the linked original's size and the stand-in
+        // for a placed PDF is a raster preview, as after a missing-link import.
+        let stand_in = Arc::make_mut(doc.assets.get_mut(&asset).unwrap());
+        stand_in.mime = "image/tiff".into();
+        stand_in.pixels = Some((4284, 5712));
+        let mut pdf = stand_in.clone();
+        pdf.id = AssetId(doc.alloc());
+        pdf.mime = PDF_MIME.into();
+        pdf.pixels = None;
+        pdf.proxy = None;
+        doc.assets.insert(pdf.id, Arc::new(pdf.clone()));
+        assert!(check_artwork_for_room(&doc, RoomProtocol::Automerge).is_err());
+
+        prepare_local_copy(&mut doc).unwrap();
+        check_artwork_for_room(&doc, RoomProtocol::Automerge).unwrap();
+        for id in [asset, pdf.id] {
+            assert_eq!(doc.assets[&id].mime, "image/png");
+            assert_eq!(doc.assets[&id].pixels, Some((1, 1)));
+        }
     }
 }
