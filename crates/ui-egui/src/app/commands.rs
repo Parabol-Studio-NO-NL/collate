@@ -85,6 +85,14 @@ impl DesignApp {
                     ctx.request_repaint();
                 }
             }
+            // Pasted SVG can lose what the document can't hold (gradients, clipping): say what.
+            Ok(v) if id == "edit.pasteSvg" => {
+                let warnings: Vec<&str> =
+                    v.get("warnings").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).filter(|w| !w.is_empty()).collect();
+                if !warnings.is_empty() {
+                    self.status(warnings.join("; "));
+                }
+            }
             Ok(_) => {}
         }
         if r.is_ok() && matches!(id, "file.open" | "file.openIdml" | "file.openBytes") {

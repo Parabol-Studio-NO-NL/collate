@@ -22,7 +22,10 @@ pub use tone::{Tone, tone};
 pub const PT_PER_PX: f64 = 0.75;
 
 const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
-const MAX_SVG_EVENTS: usize = 100_000;
+/// Elements an SVG may hold. Detailed maps and illustrations run to tens of thousands.
+const MAX_SVG_ELEMENTS: usize = 1_000_000;
+/// XML events of any kind (text, comments, whitespace between elements) read before giving up.
+const MAX_SVG_EVENTS: usize = 8_000_000;
 const MAX_SVG_DEPTH: usize = 64;
 
 pub fn is_pdf(bytes: &[u8]) -> bool {
@@ -33,9 +36,10 @@ pub fn is_psd(bytes: &[u8]) -> bool {
     file_format(bytes) == Some(craft_file_formats::Format::Psd)
 }
 
-/// An SVG document (optionally after an XML declaration, comments or a doctype).
+/// An SVG document (optionally after an XML declaration, comments or a doctype), or one
+/// compressed as SVGZ.
 pub fn is_svg(bytes: &[u8]) -> bool {
-    file_format(bytes) == Some(craft_file_formats::Format::Svg)
+    matches!(file_format(bytes), Some(craft_file_formats::Format::Svg | craft_file_formats::Format::Svgz))
 }
 
 pub fn file_format(bytes: &[u8]) -> Option<craft_file_formats::Format> {
@@ -264,35 +268,32 @@ fn add_face(db: &mut Arc<usvg::fontdb::Database>, face: Arc<designcraft_fonts::F
     ids.into_iter().find(|id| db.face(*id).is_some_and(|f| f.index == index))
 }
 
-/// Require UTF-8, bounded XML events, balanced tags and depth at most 64; reject internal DTD subsets while accepting ordinary external doctypes.
+/// Require UTF-8, bounded elements and events, balanced tags and depth at most 64. A doctype's
+/// internal subset (older Illustrator exports declare namespace entities there) is left to
+/// craft-svg, which bounds what entities expand to and refuses entities holding markup.
 fn svg_preflight(bytes: &[u8]) -> Option<()> {
     use quick_xml::events::Event;
 
     let text = std::str::from_utf8(bytes).ok()?;
     let mut reader = quick_xml::Reader::from_str(text);
     let mut depth = 0usize;
+    let mut elements = 0usize;
     for _ in 0..MAX_SVG_EVENTS {
         match reader.read_event().ok()? {
             Event::Start(_) => {
                 depth += 1;
-                if depth > MAX_SVG_DEPTH {
+                elements += 1;
+                if depth > MAX_SVG_DEPTH || elements > MAX_SVG_ELEMENTS {
                     return None;
                 }
             }
-            Event::Empty(_) if depth >= MAX_SVG_DEPTH => return None,
-            Event::End(_) => depth = depth.checked_sub(1)?,
-            Event::DocType(doctype) => {
-                // A '[' inside a quoted external identifier is not an internal subset.
-                let mut quote = None;
-                for &byte in &doctype[..] {
-                    match (quote, byte) {
-                        (Some(q), b) if b == q => quote = None,
-                        (None, b'\'' | b'"') => quote = Some(byte),
-                        (None, b'[') => return None,
-                        _ => {}
-                    }
+            Event::Empty(_) => {
+                elements += 1;
+                if depth >= MAX_SVG_DEPTH || elements > MAX_SVG_ELEMENTS {
+                    return None;
                 }
             }
+            Event::End(_) => depth = depth.checked_sub(1)?,
             Event::Eof => return (depth == 0).then_some(()),
             _ => {}
         }
@@ -309,7 +310,7 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
         depth: MAX_SVG_DEPTH,
         tree_depth: MAX_SVG_DEPTH,
         refuse_entity_markup: true,
-        xml_nodes: MAX_SVG_EVENTS as u32,
+        xml_nodes: (MAX_SVG_ELEMENTS * 4) as u32,
         embedded_bytes: 32 * 1024 * 1024,
         embedded_depth: 4,
         ..Default::default()
