@@ -13,7 +13,9 @@ mod replica;
 pub mod text;
 mod validation;
 
-pub use operations::{Appearance, Change, CommentAnchor, CommentReply, CommentThread, Geometry, InitialTextFormat, Operation, ShapeFrame, SharedId};
+pub use operations::{
+    Appearance, Change, CommentAnchor, CommentReply, CommentThread, Geometry, InitialTextFormat, Operation, RestoredItem, ShapeFrame, SharedId,
+};
 pub use replica::Replica;
 
 /// A room selects its adapter schema when it starts. Every peer uses that schema.

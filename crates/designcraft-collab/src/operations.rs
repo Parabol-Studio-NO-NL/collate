@@ -295,6 +295,25 @@ pub enum Operation {
         thread: SharedId,
         resolved: bool,
     },
+    /// Bring back an object its author deleted: only as host-derived undo of that deletion. The
+    /// native item travels whole, so every property returns; its artwork is named by content.
+    Restore {
+        id: SharedId,
+        spread: SpreadId,
+        /// Stacking position on the spread, from the back.
+        index: u32,
+        item: Box<RestoredItem>,
+    },
+}
+
+/// A deleted top-level object without text, as its author last saw it.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestoredItem {
+    pub(crate) item: designcraft_doc::Item,
+    /// The SHA-256 of a graphic's artwork, which the room still holds after the deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) artwork: Option<[u8; 32]>,
 }
 
 impl Operation {
@@ -321,6 +340,11 @@ impl Operation {
 
     pub fn changes_artwork(&self) -> bool {
         matches!(self, Self::CreateGraphic { .. } | Self::SetGraphic { .. })
+    }
+
+    /// Host-derived compensation, which only shared history may request.
+    pub fn is_compensation(&self) -> bool {
+        self.is_text_compensation() || matches!(self, Self::Restore { .. })
     }
 
     pub fn is_text_compensation(&self) -> bool {
@@ -365,7 +389,8 @@ impl Operation {
             | Self::Delete { id, .. }
             | Self::DeleteText { id, .. }
             | Self::Patch { id, .. }
-            | Self::SetGraphic { id, .. } => Some(id),
+            | Self::SetGraphic { id, .. }
+            | Self::Restore { id, .. } => Some(id),
             _ => None,
         }
     }
@@ -377,6 +402,7 @@ impl Operation {
             | Self::CreateText { spread, .. }
             | Self::Delete { spread, .. }
             | Self::DeleteText { spread, .. }
+            | Self::Restore { spread, .. }
             | Self::Reorder { spread, .. } => Some(*spread),
             _ => None,
         }

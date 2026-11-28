@@ -67,16 +67,16 @@ fn history_conflicts(inverse: &Operation, later: &Operation) -> bool {
     !(inverse.is_text_compensation() && matches!(later, Operation::Page { .. })) && inverse.conflicts(later)
 }
 
-/// A guest or journal may apply a text toggle only as the recorded author's expected undo or redo.
+/// A guest or journal may apply a text toggle or a restoration only as the recorded author's expected undo or redo.
 pub(super) fn verify_text_compensation<'a>(
     commit: &Commit,
     history: impl Iterator<Item = &'a Commit>,
     inverses: &[Option<Vec<Operation>>],
 ) -> Result<(), String> {
-    if !commit.proposal.edits.iter().any(Operation::is_text_compensation) {
+    if !commit.proposal.edits.iter().any(Operation::is_compensation) {
         return Ok(());
     }
-    let invalid = "A text undo or redo does not match the author's confirmed edit history.";
+    let invalid = "An undo or redo does not match the author's confirmed edit history.";
     let action = commit.proposal.history_action.ok_or(invalid)?;
     let (entry, expected) = history_entry(history, inverses, commit.actor, action).map_err(|_| invalid)?;
     if commit.correction != Some(entry.original)
@@ -103,7 +103,7 @@ fn history_entry<'a, 'b>(
     let inverse = inverses
         .get(edit.effective as usize - 1)
         .and_then(Option::as_deref)
-        .ok_or("Undo and redo currently support simple text edits, frame properties, order and comment resolution.")?;
+        .ok_or("Undo and redo currently support text edits, frame properties, order, deleting images and shapes, and comment resolution.")?;
     Ok((edit, inverse))
 }
 

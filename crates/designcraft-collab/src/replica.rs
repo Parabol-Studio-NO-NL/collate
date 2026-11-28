@@ -11,8 +11,8 @@ use crate::automerge_stories::{AutomergeStories, StoryTransaction, check_native_
 use crate::automerge_text::{AutomergeText, reversible::ReversibleText};
 use crate::text::{AtomId, CaptureHint, MAX_STORY_ATOMS, TextEdit, TextReplica, TextSplice, simple_text};
 use crate::{
-    CommentAnchor, CommentReply, CommentThread, Error, InitialTextFormat, MAX_OPERATIONS, Operation, RoomProtocol, ShapeFrame, SharedId, layers,
-    pages, validation,
+    CommentAnchor, CommentReply, CommentThread, Error, InitialTextFormat, MAX_OPERATIONS, Operation, RestoredItem, RoomProtocol, ShapeFrame,
+    SharedId, layers, pages, validation,
 };
 
 const MAX_ORDER_ITEMS: usize = 512;
@@ -494,6 +494,8 @@ impl Replica {
                         | Operation::Text { .. }
                         | Operation::SetTextBatchActive { .. }
                         | Operation::SetAutomergeTextBatchActive { .. }
+                        | Operation::Delete { .. }
+                        | Operation::Restore { .. }
                 )
             })
         {
@@ -532,11 +534,15 @@ impl Replica {
                     original_sequence: *original_sequence,
                     active: !active,
                 },
+                Operation::Delete { id, spread } => {
+                    let Some(restore) = self.restorable(before, id, *spread)? else { return Ok(None) };
+                    restore
+                }
+                Operation::Restore { id, spread, .. } => Operation::Delete { id: id.clone(), spread: *spread },
                 Operation::Create { .. }
                 | Operation::CreateGraphic { .. }
                 | Operation::CreateText { .. }
                 | Operation::ConvertText { .. }
-                | Operation::Delete { .. }
                 | Operation::DeleteText { .. }
                 | Operation::SetGraphic { .. }
                 | Operation::Page { .. }
@@ -591,6 +597,7 @@ impl Replica {
                 }
                 Operation::ConvertText { id } => self.convert_text(document, id)?,
                 Operation::Delete { id, spread } => self.delete(document, id, *spread, None)?,
+                Operation::Restore { id, spread, index, item } => self.restore(document, id, *spread, *index, item)?,
                 Operation::DeleteText { id, spread, story } => self.delete(document, id, *spread, Some(*story))?,
                 Operation::Patch { id, change } => {
                     let loc = self.item_location(document, id)?;
@@ -786,6 +793,61 @@ impl Replica {
         validate_frame_removal(document, item, &self.automerge)?;
         document.remove_item(local).map_err(|_| Error::UnknownObject)?;
         self.tombstone_frame(local, id.clone(), story);
+        Ok(())
+    }
+
+    /// The restoration that undoes deleting `id`: a top-level object without text or children.
+    fn restorable(&self, before: &Document, id: &SharedId, spread: SpreadId) -> Result<Option<Operation>, Error> {
+        let loc = self.item_location(before, id)?;
+        let item = before.item_at(&loc).ok_or(Error::UnknownObject)?;
+        let mut count = 0;
+        item.walk(&mut |_| count += 1);
+        let artwork = match &item.content {
+            _ if count != 1 || item.text_frame().is_some() => return Ok(None),
+            Content::Unassigned => None,
+            Content::Graphic(graphic) => match before.assets.get(&graphic.asset).and_then(|asset| crate::artwork::artwork_digest(asset)) {
+                Some(digest) => Some(digest),
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let index = u32::try_from(loc.path[0]).map_err(|_| Error::Limit)?;
+        let item = Box::new(RestoredItem { item: item.clone(), artwork });
+        Ok(Some(Operation::Restore { id: id.clone(), spread, index, item }))
+    }
+
+    fn restore(&mut self, document: &mut Document, id: &SharedId, spread: SpreadId, index: u32, restored: &RestoredItem) -> Result<(), Error> {
+        // Only an object this room deleted comes back, under its own shared ID.
+        if self.items.get(id) != Some(&None) {
+            return Err(Error::UnknownObject);
+        }
+        let mut item = restored.item.clone();
+        let mut count = 0;
+        item.walk(&mut |_| count += 1);
+        if count != 1 || item.text_frame().is_some() || !item.geometry_is_finite() || document.layer(item.layer).is_none() {
+            return Err(Error::UnsupportedObject);
+        }
+        validation::editable_frame(&item)?;
+        match (&mut item.content, restored.artwork) {
+            (Content::Unassigned, None) => {}
+            (Content::Graphic(graphic), Some(digest)) => {
+                let page = document.assets.get(&graphic.asset).map(|asset| asset.page);
+                let mut candidates = document.assets.values().filter(|asset| crate::artwork::artwork_digest(asset) == Some(digest));
+                let asset = candidates.clone().find(|asset| Some(asset.page) == page).or_else(|| candidates.next()).ok_or(Error::UnknownResource)?;
+                graphic.asset = asset.id;
+            }
+            _ => return Err(Error::Invalid("restored object")),
+        }
+        let destination = spread_ref(document, spread)?;
+        let local = ItemId(document.next_id.checked_add(1).ok_or(Error::Limit)?);
+        if document.item(local).is_some() || document.anchored_item(local).is_some() {
+            return Err(Error::DuplicateId);
+        }
+        item.id = local;
+        document.insert_item(destination, item, Some(index as usize)).map_err(|_| Error::UnknownResource)?;
+        document.next_id = local.0;
+        self.ids.insert(local, id.clone());
+        self.items.insert(id.clone(), Some(local));
         Ok(())
     }
 
