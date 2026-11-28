@@ -71,6 +71,27 @@ fn svg_depth_ignores_markup_in_comments_cdata_and_attributes() {
     assert!(svg_tree(svg.as_bytes()).is_some());
 }
 
+/// Older Illustrator exports declare plain-text namespace entities in an internal subset.
+#[test]
+fn an_illustrator_doctype_with_text_entities_places() {
+    let svg = r#"<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
+<!ENTITY ns_svg "http://www.w3.org/2000/svg">
+<!ENTITY ns_xlink "http://www.w3.org/1999/xlink">
+]><svg xmlns="&ns_svg;" xmlns:xlink="&ns_xlink;" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"#;
+    assert!(svg_tree(svg.as_bytes()).is_some());
+}
+
+/// A detailed illustration with tens of thousands of elements, one per line, places.
+#[test]
+fn a_detailed_svg_with_many_elements_places() {
+    let mut svg = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500">"#);
+    for i in 0..60_000 {
+        svg.push_str(&format!("\n  <rect x=\"{}\" y=\"{}\" width=\"1\" height=\"1\"/>", i % 500, i / 500));
+    }
+    svg.push_str("\n</svg>");
+    assert!(svg_tree(svg.as_bytes()).is_some());
+}
+
 /// An external SVG doctype is accepted; an internal entity subset is rejected.
 #[test]
 fn svg_external_doctype_is_preserved_but_entity_markup_is_refused() {
@@ -80,7 +101,7 @@ fn svg_external_doctype_is_preserved_but_entity_markup_is_refused() {
     assert!(svg_tree(internal.as_bytes()).is_none());
 }
 
-/// The exact 16 MiB document and 100,000-event boundaries are accepted, each one-over case rejected.
+/// The exact 16 MiB document and element-count boundaries are accepted, each one-over case rejected.
 #[test]
 fn svg_byte_and_event_limits_are_enforced() {
     let mut bytes = nested_svg(0).into_bytes();
@@ -89,14 +110,17 @@ fn svg_byte_and_event_limits_are_enforced() {
     bytes.push(b' ');
     assert!(svg_tree(&bytes).is_none());
 
-    let document = |comments| {
+    // Elements, not comments or whitespace, count toward the element limit: the root, `groups`
+    // empty groups and a rect.
+    let document = |groups| {
         format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}<rect width="10" height="10"/></svg>"#,
-            "<!-- -->".repeat(comments)
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">{}<!-- -->
+<rect width="10" height="10"/></svg>"#,
+            "<g/>".repeat(groups)
         )
     };
-    assert!(svg_tree(document(MAX_SVG_EVENTS - 4).as_bytes()).is_some());
-    assert!(svg_tree(document(MAX_SVG_EVENTS - 3).as_bytes()).is_none());
+    assert!(svg_tree(document(MAX_SVG_ELEMENTS - 2).as_bytes()).is_some());
+    assert!(svg_tree(document(MAX_SVG_ELEMENTS - 1).as_bytes()).is_none());
 }
 
 /// SVGZ depth, decoded size and malformed gzip follow the plain-SVG limits.
