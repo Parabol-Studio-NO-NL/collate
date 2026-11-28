@@ -306,15 +306,26 @@ impl<'r> Importer<'r> {
         let wrap =
             if model.applied_object_style().is_some() { self.with_style(g, "TextWrapPreference") } else { g.find("TextWrapPreference").cloned() };
         let wrap = wrap.map(|w| text_wrap(&w)).unwrap_or_default();
-        let clip = clipping_path(g, Affine::translate((-l, -t)));
         let uri = model.link().and_then(|link| link.uri()).map(uri_to_path);
-        let graphic = |asset, size| {
+        // A raster with an EXIF orientation is drawn upright: its graphic space turns to match,
+        // so it lands where InDesign shows it.
+        let upright = |bytes: Option<&[u8]>, size: (f64, f64)| {
+            let o = bytes.map_or(1, designcraft_images::exif_orientation);
+            let raw = bytes.and_then(designcraft_images::pixel_size).map(|(w, h)| if o >= 5 { (h, w) } else { (w, h) });
+            // A file DesignCraft wrote before it turned graphic space already has the upright shape.
+            let stored_shape = raw.is_none_or(|(w, h)| {
+                let (aspect, stored, upright) = (size.0 / size.1, f64::from(w) / f64::from(h), f64::from(h) / f64::from(w));
+                o < 5 || (aspect - stored).abs() <= (aspect - upright).abs()
+            });
+            crate::orientation_map(o, size).filter(|_| stored_shape && size.0 > 0.0 && size.1 > 0.0).unwrap_or((Affine::IDENTITY, size))
+        };
+        let graphic = |asset, (to_stored, size): (Affine, (f64, f64))| {
             Content::Graphic(designcraft_doc::Graphic {
                 layer_options: layer_options.clone(),
                 asset,
                 size,
-                xf: gxf * Affine::translate((l, t)),
-                clip: clip.clone(),
+                xf: gxf * Affine::translate((l, t)) * to_stored,
+                clip: clipping_path(g, to_stored.inverse() * Affine::translate((-l, -t))),
                 auto_fit: Default::default(),
                 fit_align: 4,
                 crop: [0.0; 4],
@@ -338,8 +349,9 @@ impl<'r> Importer<'r> {
             // file once.
             let key = (p.clone(), page, pdf_crop);
             if let Some(id) = self.linked_assets.get(&key) {
-                let size = self.assets.get(id).and_then(|a| svg_viewbox_size(a.data.embedded_bytes()?)).unwrap_or(size);
-                return graphic(*id, size);
+                let bytes = self.assets.get(id).and_then(|a| a.data.embedded_bytes()).map(|b| b.as_slice());
+                let size = bytes.and_then(svg_viewbox_size).unwrap_or(size);
+                return graphic(*id, upright(bytes, size));
             }
             if let Some(d) = (self.read_link)(p) {
                 data = d;
@@ -387,7 +399,8 @@ impl<'r> Importer<'r> {
         if let Some(key) = read_from {
             self.linked_assets.insert(key, id);
         }
-        graphic(id, size)
+        let bytes = self.assets.get(&id).and_then(|a| a.data.embedded_bytes()).map(|b| b.as_slice()).filter(|_| preview.is_none());
+        graphic(id, upright(bytes, size))
     }
 }
 

@@ -28,7 +28,7 @@ pub fn raster_resolution(bytes: &[u8]) -> Option<(f64, f64)> {
 }
 
 /// The EXIF/TIFF orientation (1–8) of `bytes`, or 1 when absent or unreadable.
-fn orientation(bytes: &[u8]) -> u16 {
+pub(crate) fn orientation(bytes: &[u8]) -> u16 {
     if bytes.starts_with(b"\xFF\xD8\xFF") {
         return craft_image_codecs::jpeg_probe::strict_exif_orientation(bytes);
     }
