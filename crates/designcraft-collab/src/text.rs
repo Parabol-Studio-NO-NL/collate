@@ -686,8 +686,32 @@ fn validate_story_shape(story: &Story) -> Result<(), Error> {
     Ok(())
 }
 
+/// Text a room can carry as characters. Forced line breaks and self-contained special characters
+/// (page numbers, section markers, breaks, indent-to-here) are plain characters. Markers that refer
+/// to another object (notes, anchored objects, cross-references, index entries) are not.
 pub(crate) fn simple_text(text: &str) -> bool {
-    text.chars().all(|ch| matches!(ch, '\n' | '\t') || (!ch.is_control() && !matches!(ch, '\u{2028}' | '\u{e000}'..='\u{f8ff}' | '\u{fffc}')))
+    use designcraft_doc::story::{
+        COLUMN_BREAK, EVEN_PAGE_BREAK, FRAME_BREAK, INDENT_HERE, NEXT_PAGE_NUMBER, ODD_PAGE_BREAK, PAGE_BREAK, PAGE_NUMBER, PREV_PAGE_NUMBER,
+        RIGHT_INDENT_TAB, SECTION_MARKER,
+    };
+    const SELF_CONTAINED: [char; 11] = [
+        PAGE_NUMBER,
+        SECTION_MARKER,
+        COLUMN_BREAK,
+        FRAME_BREAK,
+        PAGE_BREAK,
+        INDENT_HERE,
+        RIGHT_INDENT_TAB,
+        NEXT_PAGE_NUMBER,
+        PREV_PAGE_NUMBER,
+        ODD_PAGE_BREAK,
+        EVEN_PAGE_BREAK,
+    ];
+    text.chars().all(|ch| {
+        matches!(ch, '\n' | '\t' | '\u{2028}')
+            || SELF_CONTAINED.contains(&ch)
+            || (!ch.is_control() && !matches!(ch, '\u{e000}'..='\u{f8ff}' | '\u{fffc}'))
+    })
 }
 
 fn edit_count(edit: &TextEdit) -> Result<usize, Error> {
