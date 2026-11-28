@@ -322,6 +322,12 @@ pub fn svg_tree(bytes: &[u8]) -> Option<usvg::Tree> {
 
 pub use resolution::raster_resolution;
 
+/// The EXIF or TIFF orientation (1–8) of a JPEG, PNG, WebP or TIFF, or 1 when it has none.
+/// [`decode_rgba`] and [`pixel_size`] apply it: they describe the image upright.
+pub fn exif_orientation(bytes: &[u8]) -> u16 {
+    resolution::orientation(bytes)
+}
+
 /// Natural size of a placed graphic in points: rasters at their embedded resolution when sane
 /// (one pixel per point, 72 ppi, without usable metadata), PSDs likewise, SVGs from their
 /// width/height (CSS pixels), PDFs are the caller's.

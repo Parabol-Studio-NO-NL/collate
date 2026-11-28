@@ -313,13 +313,19 @@ impl<'a> Ex<'a> {
         .attr("Self", self.fresh());
         // A PDF is vector: its page size in `pixels` isn't a resolution, and a cropped graphic
         // spans less than the page. An EPS's `pixels` is its preview raster, so it still counts.
+        // InDesign keeps a raster's graphic space in its stored pixels' layout, with the EXIF
+        // orientation in the transform; DesignCraft's is upright.
+        let o = asset.data.embedded_bytes().filter(|_| !is_pdf && !is_eps).map_or(1, |b| designcraft_images::exif_orientation(b));
+        let stored = if o >= 5 { (g.size.1, g.size.0) } else { g.size };
+        let to_stored = crate::orientation_map(o, stored).map_or(Affine::IDENTITY, |(map, _)| map);
         if let Some((pw, ph)) = asset.pixels.filter(|_| !is_pdf)
             && g.size.0 > 0.0
             && g.size.1 > 0.0
         {
-            el.set("ActualPpi", pt(pw as f64 * 72.0 / g.size.0, ph as f64 * 72.0 / g.size.1));
+            let (pw, ph) = if o >= 5 { (ph, pw) } else { (pw, ph) };
+            el.set("ActualPpi", pt(pw as f64 * 72.0 / stored.0, ph as f64 * 72.0 / stored.1));
         }
-        el.set("ItemTransform", affine_s(g.xf));
+        el.set("ItemTransform", affine_s(g.xf * to_stored.inverse()));
         // The swatch that colours a greyscale or bitmap image; written only when it exists.
         if !g.fill.is_none()
             && let Some(id) = self.swatch_ids.get(&g.fill.swatch)
@@ -344,13 +350,15 @@ impl<'a> Ex<'a> {
             c.children.push(Node::CData(base64_encode(&data)));
             props.push(c);
         }
-        props.push(El::new("GraphicBounds").attr("Left", "0").attr("Top", "0").attr("Right", num(g.size.0)).attr("Bottom", num(g.size.1)));
+        props.push(El::new("GraphicBounds").attr("Left", "0").attr("Top", "0").attr("Right", num(stored.0)).attr("Bottom", num(stored.1)));
         let mut el = with_props(el, props);
         if !g.wrap.is_default() {
             el.push(text_wrap_pref(&g.wrap));
         }
         if let Some(c) = &g.clip {
-            el.push(clipping_settings(c));
+            let mut c = (**c).clone();
+            c.path.transform(to_stored);
+            el.push(clipping_settings(&c));
         }
         if let Some(options) = &g.layer_options {
             el.push(self.layer_option_el(options));

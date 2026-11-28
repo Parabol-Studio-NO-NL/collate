@@ -450,3 +450,60 @@ fn an_unlinked_image_is_embedded_past_the_embed_limit() {
     let back = import_idml_with(&out, &|_: &str| None).unwrap();
     assert!(!back.assets.is_empty() && back.assets.values().all(|a| a.data.load().unwrap().as_slice() == bytes.as_slice()));
 }
+
+/// The header of a JPEG stored `w`×`h` with EXIF `orientation`: enough to read its size and
+/// orientation, which is all importing a placement reads.
+fn oriented_jpeg_header(w: u16, h: u16, orientation: u16) -> Vec<u8> {
+    let mut tiff = b"MM\x00\x2a\x00\x00\x00\x08\x00\x01".to_vec();
+    tiff.extend([0x01, 0x12, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01]);
+    tiff.extend(orientation.to_be_bytes());
+    tiff.extend([0, 0, 0, 0, 0, 0]);
+    let mut b = vec![0xFF, 0xD8, 0xFF, 0xE1];
+    b.extend(((tiff.len() + 8) as u16).to_be_bytes());
+    b.extend(b"Exif\x00\x00");
+    b.extend(tiff);
+    b.extend([0xFF, 0xC0, 0x00, 0x11, 0x08]);
+    b.extend(h.to_be_bytes());
+    b.extend(w.to_be_bytes());
+    b.extend([0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01]);
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+/// A phone photo stored on its side with an EXIF rotation: InDesign keeps the graphic in the
+/// stored pixels' layout and rotates it in the transform. DesignCraft draws the pixels upright,
+/// so the graphic must come in upright and unrotated, filling the same box, not rotated twice and
+/// stretched. Exported, it goes back to InDesign's layout.
+#[test]
+fn a_photo_with_an_exif_rotation_imports_upright() {
+    let jpeg = oriented_jpeg_header(40, 30, 6);
+    assert_eq!(designcraft_images::pixel_size(&jpeg), Some((30, 40)), "the fixture reads upright");
+    // A 30×40 pt portrait frame; the stored 40×30 image rotated 90° clockwise fills it.
+    let frame = format!(
+        r#"<Rectangle Self="r1" ItemLayer="L1" ItemTransform="1 0 0 1 0 0" ContentType="GraphicType">
+      <Properties><PathGeometry><GeometryPathType PathOpen="false"><PathPointArray>
+        <PathPointType Anchor="0 0"/><PathPointType Anchor="0 40"/><PathPointType Anchor="30 40"/><PathPointType Anchor="30 0"/>
+      </PathPointArray></GeometryPathType></PathGeometry></Properties>
+      <Image Self="im1" ItemTransform="0 1 -1 0 30 0" ActualPpi="72 72">
+        <Properties><Contents><![CDATA[{}]]></Contents><GraphicBounds Left="0" Top="0" Right="40" Bottom="30"/></Properties>
+        <Link Self="lk1" LinkResourceURI="file:/photos/IMG_7629.JPG" LinkResourceFormat="$ID/JPEG" StoredState="Normal"/>
+      </Image>
+    </Rectangle>"#,
+        base64_encode(&jpeg)
+    );
+    let upright_in_frame = |d: &Document| {
+        let Content::Graphic(g) = &d.spreads[0].items[0].content else { panic!("a graphic") };
+        let [a, b, c, dd, _, _] = g.xf.as_coeffs();
+        assert!(b.abs() < 1e-9 && c.abs() < 1e-9 && a > 0.0 && dd > 0.0, "not rotated or flipped: {:?}", g.xf);
+        let box_ = g.xf.transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1));
+        assert!((box_.width() - 30.0).abs() < 1e-6 && (box_.height() - 40.0).abs() < 1e-6, "fills the portrait frame: {box_:?}");
+        assert!(g.size.1 > g.size.0, "an upright portrait graphic: {:?}", g.size);
+    };
+    let d = import_idml_with(&package(&[frame]), &|_| None).unwrap();
+    upright_in_frame(&d);
+
+    let out = export_idml_with(&d, &ExportOptions { embed_images: true });
+    let spread = zip_text(&out, "Spreads/");
+    assert!(spread.contains(r#"Right="40" Bottom="30""#), "InDesign's stored layout");
+    upright_in_frame(&import_idml_with(&out, &|_| None).unwrap());
+}

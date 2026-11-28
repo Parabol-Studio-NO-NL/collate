@@ -136,6 +136,25 @@ pub type Result<T> = std::result::Result<T, IdmlError>;
 
 /// MIME and size metadata for a placed image, delegated to the shared format registry and image
 /// boundary. The application keeps only its EPS proxy pixel-size policy.
+/// InDesign keeps a placed raster's graphic space in the layout of its stored pixels and puts the
+/// EXIF orientation in the graphic's transform; DesignCraft draws the pixels upright, in a graphic
+/// space of the upright size. For orientation `o` (2–8) and the stored graphic size, the map from
+/// upright to stored graphic space and the upright size. `None` for upright pixels.
+pub(crate) fn orientation_map(o: u16, (w, h): (f64, f64)) -> Option<(designcraft_geom::Affine, (f64, f64))> {
+    let coefficients = match o {
+        2 => [-1.0, 0.0, 0.0, 1.0, w, 0.0],
+        3 => [-1.0, 0.0, 0.0, -1.0, w, h],
+        4 => [1.0, 0.0, 0.0, -1.0, 0.0, h],
+        5 => [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        6 => [0.0, -1.0, 1.0, 0.0, 0.0, h],
+        7 => [0.0, -1.0, -1.0, 0.0, w, h],
+        8 => [0.0, 1.0, -1.0, 0.0, w, 0.0],
+        _ => return None,
+    };
+    let upright = if o >= 5 { (h, w) } else { (w, h) };
+    Some((designcraft_geom::Affine::new(coefficients), upright))
+}
+
 pub(crate) fn sniff_image(b: &[u8]) -> (Option<&'static str>, Option<(u32, u32)>) {
     let Some(format) = craft_file_formats::detect("", b) else { return (None, None) };
     let mime = format.mime_type();
