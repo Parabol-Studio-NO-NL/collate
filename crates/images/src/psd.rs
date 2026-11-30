@@ -10,8 +10,8 @@ use designcraft_color::Color;
 use designcraft_color::cms::lab::{lab_to_srgb, srgb_to_lab};
 use designcraft_color::cms::{Intent, Lab};
 
-use crate::{CmykRaster, InkRaster, RasterInk};
 use crate::colour::{DisplayColour, Pixels, to_display_rgba};
+use crate::{CmykRaster, InkRaster, RasterInk};
 
 /// The largest decoded raster in RGBA bytes.
 const MAX_RGBA_BYTES: u64 = 512 << 20;
@@ -78,7 +78,8 @@ pub(crate) fn inks(bytes: &[u8]) -> Option<InkRaster> {
             samples.push(ink(channel, p)?);
         }
     }
-    let alpha = if file.merged_has_alpha() { Some((0..pixels).map(|p| sample(&decoded, depth, plane, 4, p)).collect::<Option<Vec<u8>>>()?) } else { None };
+    let alpha =
+        if file.merged_has_alpha() { Some((0..pixels).map(|p| sample(&decoded, depth, plane, 4, p)).collect::<Option<Vec<u8>>>()?) } else { None };
     let alpha = alpha.filter(|alpha| alpha.iter().any(|&v| v < 255));
     let quantise = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let inks = process
