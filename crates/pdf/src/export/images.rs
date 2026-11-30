@@ -159,7 +159,8 @@ pub(super) fn cmyk_tiff(data: &[u8], mode: RasterMode) -> Option<Image> {
 }
 
 /// Why a Photoshop file's spot channels print as a composite instead of as their own inks.
-pub(super) const SPOT_FALLBACK_WARNING: &str = "its spot channels print as a colour composite: their names can't be PDF inks (more than 32 inks, a name used twice, or a process ink's name)";
+pub(super) const SPOT_FALLBACK_WARNING: &str =
+    "its spot channels print as a colour composite: their names can't be PDF inks (more than 32 inks, a name used twice, or a process ink's name)";
 
 /// A raster's process and spot plates as a DeviceN image, each spot under its own name, so
 /// each prints on its own separation. The samples are ink values and are written unchanged.
