@@ -16,12 +16,12 @@ fn top_bar_share_opens_collaboration_from_the_keyboard() {
         app,
     );
     harness.run_steps(4);
-    assert!(harness.query_by_label("Join and receive document").is_none());
+    assert!(harness.query_by_label("Join room").is_none());
     harness.get_by_label("Share").focus();
     harness.run();
     harness.key_press(egui::Key::Enter);
     harness.run();
-    assert!(harness.query_by_label("Join and receive document").is_some());
+    assert!(harness.query_by_label("Join room").is_some());
 }
 
 /// The Control panel's two-row groups were centred as if they were one row tall, so the second

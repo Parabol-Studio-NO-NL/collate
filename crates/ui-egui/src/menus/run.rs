@@ -215,6 +215,8 @@ fn run_ui_part1(app: &mut DesignApp, id: &str, p: &Value) -> Option<Result<Value
             app.open_collaboration_dialog();
             Ok(Value::Null)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        "app.sharePeople" | "app.shareGoTo" | "app.shareFollow" => return app.run_share_command(id, p),
         "window.minimize" => {
             app.pending_window_commands.push(egui::ViewportCommand::Minimized(true));
             Ok(Value::Null)

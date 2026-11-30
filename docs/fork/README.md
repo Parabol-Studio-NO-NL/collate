@@ -5,10 +5,20 @@ Collate is an open-source collaborative desktop publishing fork of DesignCraft. 
 ## Share a document
 
 1. Open a saved `.designcraft` file on the hosting Mac. A room can include bounded embedded PDF, PNG, JPEG, GIF and WebP artwork. Linked files and data merges need a standalone document.
-2. On the hosting Mac, select **Share** in the top bar, enter a name and select **Start sharing**. Leave internet relay off on the same network. Enable it before starting whenever collaborators need the iroh relay.
-3. Select **Copy invitation code** and share it privately. Guests can select **Join shared document…** on the start screen, enter the code and choose **Join and receive document**. Collate opens the verified seed in a new tab. To use an identical saved copy or resume a previously saved room, choose **Join with open document**.
+2. On the hosting Mac, select **Share** in the top bar, enter your name and select **Start sharing**. Collate remembers the name for next time. **Let people join from other networks** uses the encrypted iroh relay when a direct connection is not possible. Leave it off when everyone is on the same network.
+3. Select **Copy invitation** and send it privately. Anyone with it can edit. Guests select **Join shared document…** on the start screen, paste the invitation and choose **Join room**. Collate opens the verified seed in a new tab. To return to a room with the saved copy you already have open, choose **Join with open document**.
 4. Draw, move, resize and rotate unassigned frames with the standard tools. Supported edits include fill, stroke, basic appearance, layer assignment and stacking order. The host confirms each edit. Comments can attach to a page, a selected frame, or up to 512 selected Unicode characters in a supported text story. Open **Share** with the text selected to post. Choose **Select text** on a thread to return to its surviving selection. Replies and resolution travel with the room history.
 5. Save normally to keep the confirmed document in the DesignCraft format. Use **Save a Copy** to write a separate snapshot. On macOS, reopen the original local file path to recover its room. A restarted host shares a fresh invitation. Guests can use **Reconnect** without discarding a queued edit. Guests who download a seed should save a local copy to enable encrypted room recovery.
+
+### See who is here
+
+The top bar shows a badge for each other person in the room, and the **Share** button reads **Sharing**, **Reconnecting…** or **Not connected**. Each person has one colour for their badge, their pointer and the outline of what they selected. Everyone in the room sees the same colours. A notice above the page says when someone joins or leaves.
+
+Select a badge and choose **Go to** to scroll to the page that person is working on. **Layout > Go Back** returns. **Follow** keeps their pointer in view as they move between pages, at your own zoom. A frame in their colour surrounds the page while you follow. Scroll, zoom or choose **Stop following** to take the view back. The **Share** window lists everyone with the page they are on and the same two actions.
+
+The host ends the room with **Stop sharing**, and Collate asks first when other people are in it. Guests use **Leave room**.
+
+Scripts can read the room with `app.sharePeople` and move the view with `app.shareGoTo {"name": …}` and `app.shareFollow {"name"?: …}`.
 
 Draw a new frame with the Type tool or click an unassigned frame to start a story. The creator's caret follows the confirmed frame, and typing entered while confirmation is pending is buffered for that frame. Simple stories, including stories in already threaded frames, support concurrent insertion, deletion, and basic character and paragraph formatting. Apply an existing paragraph style or change alignment, indents, spacing, hyphenation and the paragraph rag. A single unthreaded text frame with a simple story can be deleted. If a deletion wins a conflict with typing, the author can use **Copy queued typing** in the Share window to salvage the submitted and buffered text. Changing frame threads remains a standalone edit.
 
@@ -28,7 +38,7 @@ For an existing linked image, select it in **Window > Links** and choose **Embed
 
 ### Try collaboration on one Mac
 
-Start sharing a saved test document, then launch another instance from Terminal with its own preferences. On the second Home screen, select **Join shared document…**, enter a different display name, paste the first instance’s invitation and choose **Join and receive document**. Place an image or edit text in either window and check the other. If you save the guest’s copy, choose a different file from the host’s.
+Start sharing a saved test document, then launch another instance from Terminal with its own preferences. On the second Home screen, select **Join shared document…**, enter a different display name, paste the first instance’s invitation and choose **Join room**. Place an image or edit text in either window and check the other. If you save the guest’s copy, choose a different file from the host’s.
 
 ```sh
 guest_profile="$(mktemp -d)"

@@ -210,7 +210,7 @@ impl Server {
         let (header, seed, recovered) = journal.load()?;
         journal.files.clear_invitation()?;
         let storage = Storage::ephemeral_for_protocol(seed, header.identity, recovered.replica.room_protocol())?;
-        let transport = Transport::persistent_host("Collate room server", relay, storage.identity(), port, header.access)?;
+        let transport = Transport::persistent_host(super::people::SERVER_NAME, relay, storage.identity(), port, header.access)?;
         let state = DocState::new(recovered.document, None);
         let mut room = Room::new(transport, Mode::Host { delivery: BTreeMap::new() }, storage, state.uid, header.seed);
         room.revision = recovered.history.len() as u64;

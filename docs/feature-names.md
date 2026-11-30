@@ -1,3 +1,5 @@
 # Feature names
 
 On November 24, 2026, Collate chose **Rag Options** for its paragraph composition panel. **Rag** describes the uneven edge of the text. The original working title coincides with the name of a page-layout application whose publisher claims it as a registered trademark. [Publisher’s product sheet](https://www.ragtime.de/doc/RT66-Flyer-EN.pdf)
+
+On November 30, 2026, Collate chose **Follow**, **Go to** and **People** for seeing and tracking the other people in a shared room. Each describes what it does in ordinary words. Three unrelated products use "follow" for keeping another person's view on screen: [tldraw](https://tldraw.dev/sdk-features/user-following), [Canva whiteboards](https://www.canva.com/help/navigate-collaborate-whiteboards/) and [Microsoft Whiteboard](https://support.microsoft.com/en-US/whiteboard/guide-participants-through-a-whiteboard-with-follow). [Figma's trademark guidelines](https://www.figma.com/using-the-figma-brand/) name the Figma word and logos as its marks and list none of these words. The USPTO, EUIPO and WIPO register searches have not been run for them.

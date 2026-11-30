@@ -106,6 +106,11 @@ pub fn quick_apply_items(session: &designcraft_engine::Session, query: &str, cjk
 /// dialog to ask for it, or without one they reset a setting. Each stays in the menu, panel or
 /// dialog that gives it the value (the workspace menus, Keyboard Shortcuts, Preferences…).
 const NOT_SEARCHED: &[&str] = &[
+    // A person in a shared room, by name; the top bar and the Share window list them. The
+    // roster answers a script.
+    "app.sharePeople",
+    "app.shareGoTo",
+    "app.shareFollow",
     // The workspace to switch to or delete.
     "window.workspace",
     "window.deleteWorkspace",
