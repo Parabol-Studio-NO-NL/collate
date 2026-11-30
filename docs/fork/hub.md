@@ -1,6 +1,6 @@
 # Run a Collate hub
 
-A hub is one always-on program for a studio. People sign in to it by email, it keeps their teams, and it hosts every team document so the document is there whenever someone opens Collate. Nobody passes invitations around: a person opens a document from their Home screen and is in it.
+A hub is one always-on program for a studio. People sign in to it with their email address, it keeps their teams, and it hosts every team document so the document is there whenever someone opens Collate. Nobody passes invitations around: a person opens a document from their Home screen and is in it.
 
 This is experimental. Editors and hubs from this branch only work with each other.
 
@@ -10,7 +10,7 @@ This is experimental. Editors and hubs from this branch only work with each othe
 | --- | --- | --- |
 | `collate-hub` | A Mac mini, an office machine or a small Linux VPS | Accounts, teams, each team document with its artwork and confirmed edits |
 | Collate | Each designer's Mac | A key that identifies that computer to the hub, and whatever documents are open |
-| A mail service | Yours | It delivers sign-in codes and "you were invited" notes |
+| A mail service (optional) | Yours | It delivers sign-in codes and "you were invited" notes. Without one, teammates hand each other codes |
 
 Editors talk to the hub over Collate's encrypted peer transport (iroh, QUIC over UDP). There is no web server, certificate or database to run. One hub process serves the control channel on one UDP port and starts a room for each document that someone has open. A room with nobody in it goes back to sleep after 15 minutes; its edits are already on disk.
 
@@ -25,13 +25,13 @@ DESIGNCRAFT_CONFIG_DIR="$(mktemp -d)" ./target/release/designcraft --sample &
 DESIGNCRAFT_CONFIG_DIR="$(mktemp -d)" ./target/release/designcraft &
 ```
 
-Without `--mail-command` the hub writes each message to a file in `outbox/` inside its data directory and logs the file's name. Read the sign-in code from there.
+Without `--mail-command` the hub sends no mail. While no one has signed in, it prints a setup code in its log for the first person.
 
-1. In the first window, open **Share**, enter a name and an email address, choose **Email me a sign-in code** and enter the code.
-2. Name a team and choose **Create team**. Invite the second address under **Members**.
+1. In the first window, open **Share & Comments**, enter a name and an email address, choose **Enter a code from a teammate** and enter the setup code.
+2. Name a team and choose **Create team**. Invite the second address under **Members**. The panel shows a one-time code for them.
 3. Choose **Add this document to …**. The document moves to the hub and reopens from it.
 4. Under **Who can open this document**, choose **Invite** beside the second person.
-5. In the second window, sign in with the second address on the Home screen. The document is under **Team documents**. Select it.
+5. In the second window, sign in on the Home screen with the second address and that code. The document is under **Team documents**. Select it.
 
 ## Put it on a studio machine
 
@@ -47,9 +47,18 @@ collate-hub serve DATA_DIR [--relay] [--port UDP_PORT] [--invite-only] [--mail-c
 
 The address names the hub's key, which is in `hub.key`. Keep the data directory and the address stays valid across restarts and moves.
 
+## Signing in
+
+A person signs in with their email address and a one-time code. The code comes one of two ways:
+
+- **From a teammate.** Under **Members**, **Code** beside someone who has not signed in yet makes a code for them. Anyone in the team can do this. Send it in any chat. It works once, for that address, within 7 days. A team owner can also make one for a member who has signed in before, and anyone can make one for themselves under **Code for another computer**. A hub without mail invites people this way, and the inviter sees the code straight away.
+- **By mail**, when the hub has a mail command: six digits that work for ten minutes, only on the computer that asked.
+
+The hub keeps handed-over codes only as SHA-256 digests. Five wrong guesses throw a code away.
+
 ## Mail
 
-`--mail-command` is a shell command the hub runs for each message. The recipient is in `COLLATE_MAIL_TO`, the subject in `COLLATE_MAIL_SUBJECT`, and the text arrives on standard input. Addresses are limited to letters, digits and `._%+-` before the `@`, so they are safe to pass on. Two examples:
+Mail is optional. It saves a step for people who sign in on a new computer without a teammate at hand. `--mail-command` is a shell command the hub runs for each message. The recipient is in `COLLATE_MAIL_TO`, the subject in `COLLATE_MAIL_SUBJECT`, and the text arrives on standard input. Addresses are limited to letters, digits and `._%+-` before the `@`, so they are safe to pass on. Two examples:
 
 ```sh
 # A local mail transfer agent
@@ -59,7 +68,23 @@ collate-hub serve DATA_DIR --mail-command 'mail -s "$COLLATE_MAIL_SUBJECT" "$COL
 collate-hub serve DATA_DIR --mail-command /usr/local/bin/collate-send-mail
 ```
 
-A sign-in code has six digits, works for ten minutes, allows five tries, and only signs in the computer that asked for it.
+For a few people, a free plan is plenty:
+
+- **A Google Workspace or Gmail account** with an app password sends through `smtp.gmail.com`, up to about 500 messages a day, with no domain setup.
+- **Resend** (3,000 messages a month, 100 a day) or **Brevo** (300 a day) send from your own domain once you add their DNS records.
+
+A script for any SMTP service, using `curl`:
+
+```sh
+#!/bin/sh
+# /usr/local/bin/collate-send-mail: sends one message through SMTP.
+# Keep SMTP_USER and SMTP_PASSWORD in the hub's service environment, not in this file.
+{
+  printf 'From: Collate <%s>\r\nTo: %s\r\nSubject: %s\r\n\r\n' "$SMTP_USER" "$COLLATE_MAIL_TO" "$COLLATE_MAIL_SUBJECT"
+  cat
+} | curl --silent --show-error --ssl-reqd --url "smtps://smtp.gmail.com:465" \
+    --user "$SMTP_USER:$SMTP_PASSWORD" --mail-from "$SMTP_USER" --mail-rcpt "$COLLATE_MAIL_TO" --upload-file -
+```
 
 ## What is on disk
 
@@ -70,7 +95,7 @@ A sign-in code has six digits, works for ten minutes, allows five tries, and onl
 | `address.txt` | The address to give to editors |
 | `rooms/ID/` | One document: its starting state, artwork and confirmed edits, in the [room server's format](room-server.md) |
 | `removed/` | Documents taken off a team, kept until you delete them |
-| `outbox/` | Messages, when no mail command is set |
+| `outbox/` | Messages the hub would have mailed, when no mail command is set |
 
 The directory is private to the user that runs the hub and is stored in plaintext. Back up the whole directory with the hub stopped or from a filesystem snapshot. To get one document out as a file:
 
@@ -80,7 +105,7 @@ collate-hub export DATA_DIR DOCUMENT_ID NEW-FILE.designcraft
 
 ## Who can do what
 
-- Anyone who can reach the hub can ask for a sign-in code, unless `--invite-only` is set. Signing in shows a person only the teams their address is in.
+- Anyone who can reach the hub can ask for a mailed sign-in code, unless `--invite-only` is set. Without mail, only people a teammate gave a code can sign in. Signing in shows a person only the teams their address is in.
 - Any team member can add a document and invite an address to the team. The person who added a document, and the team's owners, choose which members can open it.
 - A team owner can remove a member. Removing someone, or taking a document away from them, closes that document's room and changes its access, so a way in handed out earlier stops working. People in the room at that moment are disconnected and reopen it from Home.
 - Everyone who can open a document can edit it. There is no view-only access yet.

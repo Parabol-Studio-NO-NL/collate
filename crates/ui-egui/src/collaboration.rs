@@ -273,6 +273,9 @@ impl DesignApp {
                 room.enable_recovery(self.session.recovery_dir.as_deref(), path);
             }
             room.poll(&mut self.session);
+        } else {
+            // Edits from others wait for the gesture to end; what is already confirmed keeps going out.
+            room.poll_outbound();
         }
         if let Some(draft) = room.rejected_comment.take() {
             self.collaboration.comment = draft.text;
@@ -719,6 +722,13 @@ impl Room {
             let Some(event) = self.transport.try_event() else { break };
             self.on_event(session, event);
         }
+        self.poll_outbound();
+    }
+
+    /// Keep sending what is already decided: confirmed edits and the document to people who
+    /// join, artwork, and this editor's queued edits. It changes nothing in the document, so it
+    /// also runs while a drag or a previewing dialog holds the document still.
+    fn poll_outbound(&mut self) {
         let expired: Vec<_> = self.receiving_blobs.iter().filter(|(_, stream)| stream.expired()).map(|(&peer, _)| peer).collect();
         for peer in expired {
             self.drop_transfer(peer);
@@ -1304,7 +1314,7 @@ impl Room {
         if !proposal.edits.iter().all(|edit| edit.is_authored_by(&author) && edit.is_from_sequence(proposal.sequence)) {
             return Err("Could not verify the edit author.".into());
         }
-        if self.history.iter().skip(proposal.base as usize).any(|(old, _)| proposal.conflicts_with(&old.proposal)) {
+        if self.history.iter().skip(proposal.base as usize).any(|(old, _)| proposal.conflicts_with(&old.proposal, old.actor == actor)) {
             return Err("A collaborator changed the same object property first.".into());
         }
         self.commit(session, Commit { revision: self.revision + 1, actor, proposal, correction })

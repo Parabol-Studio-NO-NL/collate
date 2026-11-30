@@ -91,7 +91,13 @@ fn guest_edits_twice_without_waiting_and_keeps_the_caret_through_overlap() {
 /// The column count of the frame holding `story`.
 fn columns(app: &DesignApp, story: StoryId) -> u32 {
     let doc = document(app);
-    doc.spreads.iter().flat_map(|spread| &spread.items).find_map(|item| item.text_frame().filter(|frame| frame.story == story)).unwrap().options.columns
+    doc.spreads
+        .iter()
+        .flat_map(|spread| &spread.items)
+        .find_map(|item| item.text_frame().filter(|frame| frame.story == story))
+        .unwrap()
+        .options
+        .columns
 }
 
 #[test]
@@ -222,4 +228,23 @@ pub(super) fn durable_guest_replays_offline_queue(root: &std::path::Path) {
     assert_eq!(room(&guest).local.as_ref().unwrap().actor, guest_actor);
     assert_eq!(text(&host, story), "λABCDΩβ");
     assert_eq!(document(&host), document(&guest));
+}
+
+#[test]
+fn typing_merges_with_a_concurrent_layer_change_instead_of_being_held_back() {
+    let (seed, story) = text_seed();
+    let mut host = editor(&seed, "Host");
+    let mut guest = editor(&seed, "Guest");
+    open_room(&mut host, &mut guest);
+    select(&mut guest, story, 4, 4);
+    insert(&mut guest, "E");
+    // Before the guest's typing arrives, the host renames and hides the layer it is on.
+    let layer = document(&host).default_layer();
+    host.run("layer.set", json!({"id": layer.0, "name": "Copy", "visible": false})).unwrap();
+    wait_for(&mut [&mut host, &mut guest], "both edits are confirmed", |apps| {
+        room(apps[1]).pending.is_empty() && room(apps[0]).revision == room(apps[1]).revision && document(apps[0]) == document(apps[1])
+    });
+    assert!(!room(&guest).story_queue_blocked, "the guest's typing was refused");
+    assert_eq!(text(&host, story), "ABCDE");
+    assert_eq!(document(&host).layer(layer).map(|layer| layer.name.as_str()), Some("Copy"));
 }

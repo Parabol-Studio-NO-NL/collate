@@ -82,10 +82,18 @@ pub enum Request {
         email: String,
         name: String,
     },
-    /// Trade the code for this device being signed in.
+    /// Trade a code for this device being signed in: the one mailed to the address, or a
+    /// one-time code a teammate was given for it. `name` names a new account.
     Verify {
         email: String,
+        name: String,
         code: String,
+    },
+    /// A one-time sign-in code for a member of the team, to hand over in any chat. It is how a
+    /// hub without mail lets people in, and how someone signs in on another computer.
+    Pass {
+        team: String,
+        email: String,
     },
     SignOut,
     /// The signed-in account and its teams.
@@ -131,12 +139,20 @@ pub enum Response {
     Session {
         account: Option<Account>,
         teams: Vec<Team>,
+        /// Whether the hub can email sign-in codes. Without mail, people sign in with a code
+        /// from a teammate.
+        mail: bool,
     },
     Documents {
         team: String,
         documents: Vec<Document>,
     },
     Published(Document),
+    /// A one-time sign-in code for `email`.
+    Pass {
+        email: String,
+        code: String,
+    },
     Opened {
         document: String,
         invitation: String,

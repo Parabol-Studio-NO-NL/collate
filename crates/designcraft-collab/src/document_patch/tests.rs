@@ -131,3 +131,34 @@ fn undoing_a_patch_restores_what_it_changed_and_keeps_later_unrelated_edits() {
     assert_eq!(undone.item(first).unwrap().opacity, base.item(first).unwrap().opacity);
     assert_eq!(undone.item(second).unwrap().name, "Later");
 }
+
+#[test]
+fn two_people_adding_swatches_styles_and_words_at_once_both_keep_theirs() {
+    let base = seed();
+    let add = |name: &'static str| {
+        move |doc: &mut Document| {
+            let mut swatch = doc.swatches[0].clone();
+            swatch.name = name.into();
+            doc.swatches.push(swatch);
+            let styles = Arc::make_mut(&mut doc.styles);
+            let mut style = styles.paragraph[0].clone();
+            style.name = name.into();
+            styles.paragraph.push(style);
+            doc.user_words.push(name.to_lowercase());
+        }
+    };
+    let (_, first) = edit(&base, add("Ochre"));
+    let (_, second) = edit(&base, add("Teal"));
+    let merged = second.apply(&first.apply(&base).unwrap()).unwrap();
+    for name in ["Ochre", "Teal"] {
+        assert!(merged.swatches.iter().any(|swatch| swatch.name == name), "swatch {name}");
+        assert!(merged.styles.paragraph.iter().any(|style| style.name == name), "style {name}");
+        assert!(merged.user_words.contains(&name.to_lowercase()), "word {name}");
+    }
+    // Editing one style leaves a concurrent edit to another alone.
+    let (_, rebased_style) = edit(&base, |doc| Arc::make_mut(&mut doc.styles).paragraph[0].based_on = Some("Ochre".into()));
+    let (_, dropped_last) = edit(&base, |doc| doc.swatches.truncate(doc.swatches.len() - 1));
+    let merged = dropped_last.apply(&rebased_style.apply(&base).unwrap()).unwrap();
+    assert_eq!(merged.swatches.len(), base.swatches.len() - 1);
+    assert_ne!(merged.styles.paragraph[0], base.styles.paragraph[0]);
+}

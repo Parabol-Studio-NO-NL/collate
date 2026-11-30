@@ -1,4 +1,4 @@
-//! One always-on process for a studio: it signs people in by email, keeps their teams, and
+//! One always-on process for a studio: it signs people in, keeps their teams, and
 //! hosts every team document so it is there whenever someone opens Collate.
 #[cfg(unix)]
 use designcraft_ui_egui::room_server;
@@ -20,8 +20,9 @@ serve keeps the hub running and writes the address editors connect to in DATA_DI
   --port          the UDP port to listen on (default 7340)
   --invite-only   after the first account, only invited email addresses may sign in
   --mail-command  a shell command that sends one message: recipient in COLLATE_MAIL_TO, subject
-                  in COLLATE_MAIL_SUBJECT, text on standard input. Without it, messages are
-                  written to DATA_DIR/outbox for you to read.";
+                  in COLLATE_MAIL_SUBJECT, text on standard input. Without it, people sign in
+                  with one-time codes their teammates make in Collate, and messages are written
+                  to DATA_DIR/outbox for you to read.";
 
 #[cfg(unix)]
 fn run() -> Result<(), String> {
@@ -51,6 +52,9 @@ fn run() -> Result<(), String> {
             }
             let mailer = mail.map_or_else(|| mail::Mailer::Outbox(dir.join("outbox")), mail::Mailer::Command);
             let mut hub = hub::Hub::open(dir, relay, invite_only, mailer)?;
+            if let Some(code) = hub.setup_code() {
+                eprintln!("No one has signed in yet. The first person signs in with any email address and the code {code}");
+            }
             // The hub's own key: editors recognise the hub by it, so it must outlive restarts.
             let key_path = dir.join("hub.key");
             let identity = match std::fs::read(&key_path) {

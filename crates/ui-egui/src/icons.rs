@@ -74,6 +74,27 @@ fn arrow(pen: &Pen, hollow: bool) {
     }
 }
 
+/// Points along a circle's arc, from `from` to `to` degrees, clockwise on screen.
+fn arc(center: (f32, f32), radius: f32, from: f32, to: f32) -> Vec<(f32, f32)> {
+    let steps = 24;
+    (0..=steps)
+        .map(|i| {
+            let angle = (from + (to - from) * i as f32 / steps as f32).to_radians();
+            (center.0 + radius * angle.cos(), center.1 + radius * angle.sin())
+        })
+        .collect()
+}
+
+/// The outline of a rounded bar: `half` from its centre to each end's centre along `axis`, ends of `radius`.
+fn stadium(center: (f32, f32), axis: (f32, f32), half: f32, radius: f32) -> Vec<(f32, f32)> {
+    let length = axis.0.hypot(axis.1);
+    let (ux, uy) = (axis.0 / length, axis.1 / length);
+    let turn = uy.atan2(ux).to_degrees();
+    let mut points = arc((center.0 + ux * half, center.1 + uy * half), radius, turn - 90.0, turn + 90.0);
+    points.extend(arc((center.0 - ux * half, center.1 - uy * half), radius, turn + 90.0, turn + 270.0));
+    points
+}
+
 /// Icons of one family: paints `name` and says whether it is one of them.
 fn paint_tools(pen: &mut Pen, name: &str) -> bool {
     match name {
@@ -245,21 +266,16 @@ fn paint_tools(pen: &mut Pen, name: &str) -> bool {
             pen.line(&[(2.0, 14.0), (10.0, 18.0), (18.0, 14.0)]);
         }
         "panel-links" => {
-            pen.closed(&[
-                (3.0, 10.0),
-                (6.0, 7.0),
-                (10.0, 7.0),
-                (10.0, 9.0),
-                (6.5, 9.0),
-                (5.0, 10.0),
-                (6.5, 11.0),
-                (10.0, 11.0),
-                (10.0, 13.0),
-                (6.0, 13.0),
-            ]);
-            pen.closed(&[(17.0, 10.0), (14.0, 7.0), (10.0, 7.0)]);
-            pen.line(&[(8.0, 10.0), (12.0, 10.0)]);
-            pen.line(&[(17.0, 10.0), (14.0, 13.0), (10.0, 13.0)]);
+            // Two chain links, crossed on the diagonal.
+            pen.closed(&stadium((7.6, 12.4), (-1.0, 1.0), 2.4, 2.5));
+            pen.closed(&stadium((12.4, 7.6), (-1.0, 1.0), 2.4, 2.5));
+        }
+        "panel-share" => {
+            // Two people, one in front of the other.
+            pen.circle(7.6, 7.4, 2.7);
+            pen.line(&arc((7.6, 17.5), 5.3, 180.0, 360.0));
+            pen.circle(14.6, 6.4, 2.2);
+            pen.line(&arc((14.6, 15.4), 4.0, 255.0, 360.0));
         }
         "panel-stroke" => {
             pen.w = 0.8;

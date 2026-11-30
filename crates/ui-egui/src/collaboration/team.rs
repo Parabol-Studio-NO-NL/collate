@@ -27,6 +27,7 @@ enum Asked {
     Documents,
     Publish,
     Open,
+    Pass,
 }
 
 /// The team document this editor has open.
@@ -49,6 +50,12 @@ pub(super) struct TeamSpace {
     pub(super) email: String,
     pub(super) code: String,
     code_sent: bool,
+    /// The code being entered is one a teammate made, not one the hub mailed.
+    with_pass: bool,
+    /// Whether the hub mails sign-in codes, once it has said.
+    mail: Option<bool>,
+    /// The latest one-time code made for someone, as (email, code), to hand over.
+    pass: Option<(String, String)>,
     /// Put the caret in the code field once, when it first appears.
     focus_code: bool,
     /// The person asked to take the open document off the team and has yet to confirm.
@@ -69,6 +76,8 @@ pub(super) struct TeamSpace {
 
 pub(super) enum TeamAction {
     SendCode,
+    /// Enter a code a teammate made, without asking the hub for mail.
+    UsePass,
     Verify,
     ChangeEmail,
     SignOut,
@@ -76,9 +85,15 @@ pub(super) enum TeamAction {
     CreateTeam,
     Invite(String),
     RemoveMember(String),
+    /// Make a one-time sign-in code for this member of the team.
+    MakePass(String),
     Publish,
     Open(String),
-    Share { document: String, email: String, allow: bool },
+    Share {
+        document: String,
+        email: String,
+        allow: bool,
+    },
     Delete(String),
 }
 
@@ -205,11 +220,9 @@ impl DesignApp {
     }
 
     pub(super) fn poll_team(&mut self, ctx: &egui::Context) {
-        if !std::mem::replace(&mut self.collaboration.team.started, true)
-            && !self.hub_address().trim().is_empty()
-            && self.device_key_path().is_some_and(|path| path.exists())
-        {
-            // A computer that signed in before picks its session up again.
+        if !std::mem::replace(&mut self.collaboration.team.started, true) && !self.hub_address().trim().is_empty() {
+            // A computer that signed in before picks its session up again, and one that has not
+            // learns how this hub signs people in.
             self.ask(Request::Me, Asked::Session);
         }
         let mut replies = Vec::new();
@@ -288,8 +301,9 @@ impl DesignApp {
                 team.code.clear();
                 team.message = None;
             }
-            Response::Session { account, teams } => {
+            Response::Session { account, teams, mail } => {
                 let team = &mut self.collaboration.team;
+                team.mail = Some(mail);
                 let arrived = account.is_some() && team.account.is_none();
                 team.account = account;
                 team.teams = teams;
@@ -303,6 +317,7 @@ impl DesignApp {
                 }
                 if arrived {
                     team.code_sent = false;
+                    team.with_pass = false;
                     team.code.clear();
                     team.message = None;
                     let address = team.address.clone();
@@ -327,6 +342,11 @@ impl DesignApp {
                 self.collaboration.team.say(note, false);
                 self.collaboration.team.documents.insert(0, document.clone());
                 self.open_team_document(document.id);
+            }
+            Response::Pass { email, code } => {
+                let team = &mut self.collaboration.team;
+                team.message = None;
+                team.pass = Some((email, code));
             }
             Response::Opened { document, invitation } => {
                 let c = &mut self.collaboration;
@@ -417,15 +437,31 @@ impl DesignApp {
                 let email = self.collaboration.team.email.trim().to_owned();
                 let name = self.collaboration.name.trim().to_owned();
                 self.collaboration.team.message = None;
+                self.collaboration.team.with_pass = false;
                 self.ask(Request::SignIn { email, name }, Asked::Code);
+            }
+            TeamAction::UsePass => {
+                let team = &mut self.collaboration.team;
+                if team.account.is_none() && team.asked.is_empty() {
+                    // The address may be new: the code goes to whichever hub it names.
+                    team.client = None;
+                    team.address = team.address.trim().to_owned();
+                }
+                team.with_pass = true;
+                team.code_sent = true;
+                team.focus_code = true;
+                team.code.clear();
+                team.message = None;
             }
             TeamAction::Verify => {
                 let (email, code) = (self.collaboration.team.email.trim().to_owned(), self.collaboration.team.code.trim().to_owned());
-                self.ask(Request::Verify { email, code }, Asked::Session);
+                let name = self.collaboration.name.trim().to_owned();
+                self.ask(Request::Verify { email, name, code }, Asked::Session);
             }
             TeamAction::ChangeEmail => {
                 let team = &mut self.collaboration.team;
                 team.code_sent = false;
+                team.with_pass = false;
                 team.code.clear();
                 team.message = None;
             }
@@ -447,7 +483,11 @@ impl DesignApp {
             TeamAction::Invite(email) => {
                 let Some(team) = self.collaboration.team.team.clone() else { return };
                 self.collaboration.team.invite.clear();
-                self.ask(Request::Invite { team, email: email.clone() }, Asked::Session);
+                self.ask(Request::Invite { team: team.clone(), email: email.clone() }, Asked::Session);
+                // A hub that cannot mail them hands the inviter a code to pass on instead.
+                if self.collaboration.team.mail == Some(false) {
+                    self.ask(Request::Pass { team, email: email.clone() }, Asked::Pass);
+                }
                 // Invited from inside a document, a new person is given that document too.
                 if let Some(document) = self.collaboration.team.opened.as_ref().map(|opened| opened.id.clone()) {
                     self.ask(Request::Share { document, email, allow: true }, Asked::Documents);
@@ -456,6 +496,10 @@ impl DesignApp {
             TeamAction::RemoveMember(email) => {
                 let Some(team) = self.collaboration.team.team.clone() else { return };
                 self.ask(Request::RemoveMember { team, email }, Asked::Session);
+            }
+            TeamAction::MakePass(email) => {
+                let Some(team) = self.collaboration.team.team.clone() else { return };
+                self.ask(Request::Pass { team, email }, Asked::Pass);
             }
             TeamAction::Publish => self.publish_active_document(),
             TeamAction::Open(id) => self.open_team_document(id),
@@ -540,18 +584,39 @@ fn sign_in(team: &mut TeamSpace, name: &mut String, lang: &str, ui: &mut Ui, nee
         let field =
             ui.add(TextEdit::singleline(&mut team.email).char_limit(254).hint_text(tr(lang, "you@studio.example")).desired_width(f32::INFINITY));
         let ready = !waiting && team.email.contains('@') && !name.trim().is_empty() && (!needs_address || !team.address.trim().is_empty());
-        if (ui.add_enabled(ready, controls::primary_button(ui, lang, "Email me a sign-in code")).clicked() || submitted(ui, &field)) && ready {
-            action = Some(TeamAction::SendCode);
+        // A hub without mail signs people in only with codes their teammates make.
+        let mails = team.mail != Some(false);
+        if mails {
+            if (ui.add_enabled(ready, controls::primary_button(ui, lang, "Email me a sign-in code")).clicked() || submitted(ui, &field)) && ready {
+                action = Some(TeamAction::SendCode);
+            }
+            if ui.add_enabled(ready, Button::new(tr(lang, "I have a code from a teammate"))).clicked() {
+                action = Some(TeamAction::UsePass);
+            }
+        } else {
+            if (ui.add_enabled(ready, controls::primary_button(ui, lang, "Enter a code from a teammate")).clicked() || submitted(ui, &field)) && ready
+            {
+                action = Some(TeamAction::UsePass);
+            }
+            ui.label(
+                RichText::new(tr(lang, "Ask someone in your team to choose Code beside your name in Share & Comments."))
+                    .small()
+                    .color(Tokens::get(ui.ctx()).text_dim),
+            );
         }
     } else {
-        let sent = ui.label(tr(lang, "We sent a 6-digit code to {email}.").replace("{email}", team.email.trim()));
+        let note =
+            if team.with_pass { tr(lang, "Enter the code a teammate made for {email}.") } else { tr(lang, "We sent a 6-digit code to {email}.") };
+        let sent = ui.label(note.replace("{email}", team.email.trim()));
         ui.ctx().accesskit_node_builder(sent.id, |node| node.set_live(egui::accesskit::Live::Polite));
         ui.label(tr(lang, "Sign-in code"));
-        let field = ui.add(TextEdit::singleline(&mut team.code).char_limit(6).hint_text("000000").desired_width(120.0));
+        let (limit, hint) = if team.with_pass { (16, "ABCDE-FGHJK") } else { (6, "000000") };
+        let field = ui.add(TextEdit::singleline(&mut team.code).char_limit(limit).hint_text(hint).desired_width(140.0));
         if std::mem::take(&mut team.focus_code) {
             field.request_focus();
         }
-        let ready = !waiting && team.code.trim().len() == 6;
+        let typed = team.code.chars().filter(char::is_ascii_alphanumeric).count();
+        let ready = !waiting && if team.with_pass { typed == 10 } else { team.code.trim().len() == 6 };
         ui.horizontal(|ui| {
             if (ui.add_enabled(ready, controls::primary_button(ui, lang, "Sign in")).clicked() || submitted(ui, &field)) && ready {
                 action = Some(TeamAction::Verify);
@@ -595,6 +660,9 @@ fn team_picker(team: &mut TeamSpace, lang: &str, ui: &mut Ui) -> Option<TeamActi
         ui.label(RichText::new(&account.email).small().color(t.text_dim));
         if ui.small_button(tr(lang, "Sign out")).clicked() {
             action = Some(TeamAction::SignOut);
+        }
+        if team.team.is_some() && ui.small_button(tr(lang, "Code for another computer")).clicked() {
+            action = Some(TeamAction::MakePass(account.email.clone()));
         }
     }
     action
@@ -749,21 +817,59 @@ pub(super) fn show(c: &mut Collaboration, lang: &str, ui: &mut Ui, context: Pane
                         };
                         ui.add(egui::Label::new(RichText::new(detail).small().color(t.text_dim)).truncate());
                     });
-                    if owner && !member.owner {
-                        let button = ui.add_enabled(!c.team.busy(), Button::new(tr(lang, "Remove")));
-                        ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{} {shown}", tr(lang, "Remove"))));
-                        if button.clicked() {
-                            action = Some(TeamAction::RemoveMember(member.email.clone()));
+                    ui.horizontal(|ui| {
+                        // Someone yet to sign in can be handed a code by anyone in the team; an
+                        // owner can also make one that signs a member in on another computer.
+                        if member.email != me && (member.name.is_empty() || owner) {
+                            let button = ui.add_enabled(!c.team.busy(), Button::new(tr(lang, "Code")));
+                            ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{} {shown}", tr(lang, "Sign-in code for"))));
+                            if button.clicked() {
+                                action = Some(TeamAction::MakePass(member.email.clone()));
+                            }
                         }
-                    }
+                        if owner && !member.owner {
+                            let button = ui.add_enabled(!c.team.busy(), Button::new(tr(lang, "Remove")));
+                            ui.ctx().accesskit_node_builder(button.id, |node| node.set_label(format!("{} {shown}", tr(lang, "Remove"))));
+                            if button.clicked() {
+                                action = Some(TeamAction::RemoveMember(member.email.clone()));
+                            }
+                        }
+                    });
                     ui.end_row();
                 }
             });
             action = invite_field(&mut c.team, lang, ui, "Invite to the team by email").or(action);
         }
     }
+    pass_note(&mut c.team, lang, ui);
     message(&c.team, lang, ui);
     action
+}
+
+/// The code just made for someone, to copy and send them in any chat.
+fn pass_note(team: &mut TeamSpace, lang: &str, ui: &mut Ui) {
+    let Some((email, code)) = team.pass.clone() else { return };
+    let t = Tokens::get(ui.ctx());
+    ui.add_space(6.0);
+    egui::Frame::new().fill(t.input).stroke(egui::Stroke::new(1.0, t.input_border)).corner_radius(6.0).inner_margin(egui::Margin::same(10)).show(
+        ui,
+        |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr(lang, "Sign-in code for {email}").replace("{email}", &email)).small().color(t.text_dim));
+            let shown = ui.label(RichText::new(&code).monospace().size(18.0).color(t.text_strong));
+            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+            ui.label(RichText::new(tr(lang, "Send it to them in any chat. It works once, within 7 days.")).small().color(t.text_dim));
+            ui.horizontal(|ui| {
+                if ui.button(tr(lang, "Copy")).clicked() {
+                    ui.ctx().copy_text(code.clone());
+                    team.say(tr(lang, "Copied the code.").to_string(), false);
+                }
+                if ui.button(tr(lang, "Done")).clicked() {
+                    team.pass = None;
+                }
+            });
+        },
+    );
 }
 
 fn invite_field(team: &mut TeamSpace, lang: &str, ui: &mut Ui, hint: &str) -> Option<TeamAction> {

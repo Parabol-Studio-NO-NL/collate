@@ -12,6 +12,7 @@ use designcraft_collab_core::{
     hub::{Account, Call, Document, Member, Request, Response, Team, random_bytes},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::directory;
 use crate::mail::Mailer;
@@ -20,6 +21,11 @@ use crate::room_server::Server;
 const CODE_LIFETIME: Duration = Duration::from_secs(10 * 60);
 const CODE_ATTEMPTS: u8 = 5;
 const CODE_INTERVAL: Duration = Duration::from_secs(20);
+/// How long a code handed over by a teammate stays usable, in seconds.
+const PASS_LIFETIME: u64 = 7 * 24 * 60 * 60;
+/// Letters and digits that cannot be mistaken for each other when read out or retyped.
+const PASS_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+const PASS_LENGTH: usize = 10;
 /// A room with nobody in it is put to sleep after this long. Its edits are already on disk.
 const ROOM_IDLE: Duration = Duration::from_secs(15 * 60);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -68,6 +74,18 @@ struct State {
     devices: BTreeMap<String, String>,
     teams: Vec<TeamRecord>,
     documents: Vec<DocumentRecord>,
+    /// One-time sign-in codes handed to a person by a teammate, by digest, never in the clear.
+    #[serde(default)]
+    passes: Vec<PassRecord>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+struct PassRecord {
+    email: String,
+    /// SHA-256 of the code, in hex.
+    digest: String,
+    /// Seconds since the Unix epoch.
+    expires: u64,
 }
 
 struct PendingCode {
@@ -91,6 +109,10 @@ pub(crate) struct Hub {
     mailer: Mailer,
     state: State,
     codes: BTreeMap<String, PendingCode>,
+    /// Wrong guesses at each address's handed-over code since it was made.
+    pass_misses: BTreeMap<String, u8>,
+    /// While the hub has no accounts: a code the first person signs in with, from the hub's log.
+    setup: Option<String>,
     rooms: BTreeMap<String, ActiveRoom>,
     opening: Vec<(String, Call, Instant)>,
     dirty: bool,
@@ -131,6 +153,19 @@ fn name(text: &str, what: &str) -> Result<String, String> {
     Ok(text.to_owned())
 }
 
+/// A fresh code to hand over: ten characters from [`PASS_ALPHABET`], shown as two groups.
+fn new_pass() -> String {
+    // 256 is a multiple of the alphabet's 32 letters, so every letter is equally likely.
+    let letters: String = random_bytes()[..PASS_LENGTH].iter().map(|byte| char::from(PASS_ALPHABET[usize::from(*byte) % 32])).collect();
+    format!("{}-{}", &letters[..PASS_LENGTH / 2], &letters[PASS_LENGTH / 2..])
+}
+
+/// The digest a handed-over code is kept as, from the code however it was typed.
+fn pass_digest(code: &str) -> String {
+    let typed: String = code.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+    Sha256::digest(typed.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn failed(error: impl Into<String>) -> Response {
     Response::Failed(error.into())
 }
@@ -156,6 +191,8 @@ impl Hub {
             mailer,
             state,
             codes: BTreeMap::new(),
+            pass_misses: BTreeMap::new(),
+            setup: None,
             rooms: BTreeMap::new(),
             opening: Vec::new(),
             dirty: false,
@@ -172,6 +209,45 @@ impl Hub {
         self.dirty = false;
         self.saved = Instant::now();
         Ok(())
+    }
+
+    /// Whether sign-in codes go out by mail, rather than into a folder only the operator reads.
+    fn mails(&self) -> bool {
+        matches!(self.mailer, Mailer::Command(_))
+    }
+
+    /// The code the first person signs in with, while the hub has no accounts. It changes each
+    /// time the hub starts and stops working once someone has signed in.
+    pub(crate) fn setup_code(&mut self) -> Option<String> {
+        if !self.state.accounts.is_empty() {
+            return None;
+        }
+        Some(self.setup.get_or_insert_with(new_pass).clone())
+    }
+
+    /// Whether `code` is a usable handed-over code for `address`. A wrong guess counts against
+    /// it, and enough of them throw it away.
+    fn take_pass(&mut self, address: &str, code: &str) -> bool {
+        let digest = pass_digest(code);
+        if self.state.accounts.is_empty() && self.setup.as_deref().is_some_and(|setup| pass_digest(setup) == digest) {
+            self.setup = None;
+            return true;
+        }
+        let Some(index) = self.state.passes.iter().position(|pass| pass.email == address && pass.expires > now()) else { return false };
+        if self.state.passes[index].digest == digest {
+            self.state.passes.remove(index);
+            self.pass_misses.remove(address);
+            self.dirty = true;
+            return true;
+        }
+        let misses = self.pass_misses.entry(address.to_owned()).or_default();
+        *misses += 1;
+        if *misses >= CODE_ATTEMPTS {
+            self.pass_misses.remove(address);
+            self.state.passes.remove(index);
+            self.dirty = true;
+        }
+        false
     }
 
     fn account(&self, device: ActorId) -> Option<&AccountRecord> {
@@ -226,7 +302,8 @@ impl Hub {
     }
 
     fn session(&self, device: ActorId) -> Response {
-        let Some(account) = self.account(device) else { return Response::Session { account: None, teams: Vec::new() } };
+        let mail = self.mails();
+        let Some(account) = self.account(device) else { return Response::Session { account: None, teams: Vec::new(), mail } };
         let teams = self
             .state
             .teams
@@ -246,7 +323,7 @@ impl Hub {
                     .collect(),
             })
             .collect();
-        Response::Session { account: Some(Account { id: account.id.clone(), email: account.email.clone(), name: account.name.clone() }), teams }
+        Response::Session { account: Some(Account { id: account.id.clone(), email: account.email.clone(), name: account.name.clone() }), teams, mail }
     }
 
     fn listed(&self, record: &DocumentRecord) -> Document {
@@ -310,29 +387,42 @@ impl Hub {
                 self.codes.insert(address, PendingCode { code, name: display, device, sent: Instant::now(), attempts: 0 });
                 Ok(Response::CodeSent)
             }
-            Request::Verify { email: address, code } => {
+            Request::Verify { email: address, name: display, code } => {
                 let address = email(address)?;
                 let wrong = || "That code is not right, or it has expired. Ask for a new one.".to_owned();
-                let pending = self.codes.get_mut(&address).ok_or_else(wrong)?;
-                pending.attempts += 1;
-                let usable = pending.device == device && pending.sent.elapsed() < CODE_LIFETIME && pending.attempts <= CODE_ATTEMPTS;
-                if !usable || pending.code != code.trim() {
+                let mailed = self.codes.get(&address).is_some_and(|pending| pending.code == code.trim());
+                let display = if mailed {
+                    let pending = self.codes.get_mut(&address).ok_or_else(wrong)?;
+                    pending.attempts += 1;
+                    let usable = pending.device == device && pending.sent.elapsed() < CODE_LIFETIME && pending.attempts <= CODE_ATTEMPTS;
+                    let pending = self.codes.remove(&address).ok_or_else(wrong)?;
                     if !usable {
-                        self.codes.remove(&address);
+                        return Err(wrong());
+                    }
+                    pending.name
+                } else if self.take_pass(&address, code) {
+                    let known = self.state.accounts.iter().any(|a| a.email == address);
+                    if known && display.trim().is_empty() { String::new() } else { name(display, "name")? }
+                } else {
+                    // A wrong guess at a mailed code counts against it too.
+                    if let Some(pending) = self.codes.get_mut(&address) {
+                        pending.attempts += 1;
+                        if pending.device != device || pending.attempts > CODE_ATTEMPTS {
+                            self.codes.remove(&address);
+                        }
                     }
                     return Err(wrong());
-                }
-                let pending = self.codes.remove(&address).ok_or_else(wrong)?;
+                };
                 let id = match self.state.accounts.iter_mut().find(|a| a.email == address) {
                     Some(account) => {
-                        if !pending.name.is_empty() {
-                            account.name = pending.name;
+                        if !display.is_empty() {
+                            account.name = display;
                         }
                         account.id.clone()
                     }
                     None => {
                         let id = new_id();
-                        self.state.accounts.push(AccountRecord { id: id.clone(), email: address, name: pending.name });
+                        self.state.accounts.push(AccountRecord { id: id.clone(), email: address, name: display });
                         id
                     }
                 };
@@ -373,6 +463,25 @@ impl Hub {
                     }
                 }
                 Ok(self.session(device))
+            }
+            Request::Pass { team, email: address } => {
+                let account = self.signed_in(device)?;
+                let address = email(address)?;
+                let record = self.team_of(team, &account.email)?;
+                if !record.members.iter().any(|member| member.email == address) {
+                    return Err("Add that person to the team first.".into());
+                }
+                // A code for someone who already has an account signs a new computer in as them.
+                let known = self.state.accounts.iter().any(|a| a.email == address);
+                if known && address != account.email && !self.owns_team(team, &account.email) {
+                    return Err("Only a team owner can make a code for someone who has signed in before.".into());
+                }
+                let code = new_pass();
+                self.state.passes.retain(|pass| pass.email != address && pass.expires > now());
+                self.state.passes.push(PassRecord { email: address.clone(), digest: pass_digest(&code), expires: now() + PASS_LIFETIME });
+                self.pass_misses.remove(&address);
+                self.dirty = true;
+                Ok(Response::Pass { email: address, code })
             }
             Request::RemoveMember { team, email: address } => {
                 let account = self.signed_in(device)?;

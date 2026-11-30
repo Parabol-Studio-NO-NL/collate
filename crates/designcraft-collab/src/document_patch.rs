@@ -115,12 +115,18 @@ fn step_key(step: &str) -> &str {
     step.strip_prefix('\\').unwrap_or(step)
 }
 
-/// A list element's identity: its `id`, when it has one that is a number or a string.
+/// A list element's identity: its `id`, when it has one that is a number or a string. Swatches,
+/// styles and other named things without an ID are known by `name`, and a list of words by each
+/// word, so two people adding to one of them both keep what they added.
 fn element_id(value: &Value) -> Option<String> {
-    match value.as_object()?.get("id")? {
-        Value::Number(number) => Some(number.to_string()),
-        Value::String(text) => Some(format!("'{text}")),
-        _ => None,
+    let Some(object) = value.as_object() else {
+        return value.as_str().map(|text| format!("={text}"));
+    };
+    match object.get("id") {
+        Some(Value::Number(number)) => Some(number.to_string()),
+        Some(Value::String(text)) => Some(format!("'{text}")),
+        Some(_) => None,
+        None => object.get("name")?.as_str().map(|name| format!("~{name}")),
     }
 }
 
@@ -142,9 +148,12 @@ fn diff_value(path: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<PatchC
                     continue;
                 }
                 path.push(key_step(key));
-                match y.get(key) {
-                    Some(new) => diff_value(path, old, new, out),
-                    None => out.push(PatchChange::Remove { path: path.clone(), before: old.clone() }),
+                match (y.get(key), old) {
+                    (Some(new), _) => diff_value(path, old, new, out),
+                    // A list left out once it is empty: its elements go one by one, so what
+                    // someone else adds meanwhile stays.
+                    (None, Value::Array(_)) => diff_value(path, old, &Value::Array(Vec::new()), out),
+                    (None, _) => out.push(PatchChange::Remove { path: path.clone(), before: old.clone() }),
                 }
                 path.pop();
             }
@@ -153,7 +162,11 @@ fn diff_value(path: &mut Vec<String>, a: &Value, b: &Value, out: &mut Vec<PatchC
                     continue;
                 }
                 path.push(key_step(key));
-                out.push(PatchChange::Set { path: path.clone(), before: None, after: new.clone() });
+                match new {
+                    // A list that was left out while empty gains elements one by one.
+                    Value::Array(_) => diff_value(path, &Value::Array(Vec::new()), new, out),
+                    _ => out.push(PatchChange::Set { path: path.clone(), before: None, after: new.clone() }),
+                }
                 path.pop();
             }
         }
@@ -211,7 +224,15 @@ fn apply_value(root: &mut Value, change: &PatchChange) {
         return;
     };
     let mut parent = Some(root);
-    for step in parents {
+    for (index, step) in parents.iter().enumerate() {
+        // A list that is left out while empty is there to add to.
+        let list_next = path.get(index + 1).is_some_and(|next| next.starts_with('#'));
+        if list_next
+            && !step.starts_with('#')
+            && let Some(Value::Object(map)) = parent.as_deref_mut()
+        {
+            map.entry(step_key(step).to_owned()).or_insert_with(|| Value::Array(Vec::new()));
+        }
         parent = parent.and_then(|value| child(value, step));
     }
     let Some(parent) = parent else { return };

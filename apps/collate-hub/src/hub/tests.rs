@@ -20,12 +20,12 @@ fn mailed_code(dir: &Path, address: &str) -> String {
 fn sign_in(hub: &mut Hub, dir: &Path, device: ActorId, address: &str, display: &str) {
     hub.answer(device, &Request::SignIn { email: address.into(), name: display.into() }, &[]).unwrap();
     let code = mailed_code(dir, address);
-    hub.answer(device, &Request::Verify { email: address.into(), code }, &[]).unwrap();
+    hub.answer(device, &Request::Verify { email: address.into(), name: String::new(), code }, &[]).unwrap();
 }
 
 fn teams(response: Response) -> Vec<Team> {
     match response {
-        Response::Session { account: Some(_), teams } => teams,
+        Response::Session { account: Some(_), teams, .. } => teams,
         other => panic!("expected a signed-in session, got {other:?}"),
     }
 }
@@ -45,8 +45,8 @@ fn a_code_signs_in_only_the_device_that_asked_and_only_while_guesses_last() {
     hub.answer(asker, &Request::SignIn { email: " Anna@Example.org ".into(), name: "Anna".into() }, &[]).unwrap();
     let code = mailed_code(dir.path(), "anna@example.org");
     // Someone who learns the code cannot use it from their own machine, and trying spends it.
-    assert!(hub.answer(other, &Request::Verify { email: "anna@example.org".into(), code: code.clone() }, &[]).is_err());
-    assert!(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), code }, &[]).is_err());
+    assert!(hub.answer(other, &Request::Verify { email: "anna@example.org".into(), name: String::new(), code: code.clone() }, &[]).is_err());
+    assert!(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), name: String::new(), code }, &[]).is_err());
     assert!(matches!(hub.answer(asker, &Request::Me, &[]).unwrap(), Response::Session { account: None, .. }));
 
     // A fresh code works once for the asker, after wrong guesses within the limit.
@@ -54,9 +54,12 @@ fn a_code_signs_in_only_the_device_that_asked_and_only_while_guesses_last() {
     hub.answer(asker, &Request::SignIn { email: "anna@example.org".into(), name: "Anna".into() }, &[]).unwrap();
     let code = mailed_code(dir.path(), "anna@example.org");
     let wrong = if code == "000000" { "000001" } else { "000000" };
-    assert!(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), code: wrong.into() }, &[]).is_err());
-    assert!(teams(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), code: code.clone() }, &[]).unwrap()).is_empty());
-    assert!(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), code }, &[]).is_err(), "a used code is gone");
+    assert!(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), name: String::new(), code: wrong.into() }, &[]).is_err());
+    assert!(
+        teams(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), name: String::new(), code: code.clone() }, &[]).unwrap())
+            .is_empty()
+    );
+    assert!(hub.answer(asker, &Request::Verify { email: "anna@example.org".into(), name: String::new(), code }, &[]).is_err(), "a used code is gone");
 }
 
 #[test]
@@ -127,6 +130,52 @@ fn a_team_and_its_documents_are_seen_by_its_members_only_and_survive_a_restart()
     assert_eq!(titles(&mut hub, owner), ["Chapter one"]);
 }
 
+fn pass(response: Result<Response, String>) -> String {
+    match response {
+        Ok(Response::Pass { code, .. }) => code,
+        other => panic!("expected a code, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_code_from_a_teammate_signs_a_member_in_once_without_mail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut hub = hub(dir.path());
+    let (lead, laptop, second, stranger) =
+        (Identity::generate().actor(), Identity::generate().actor(), Identity::generate().actor(), Identity::generate().actor());
+    // The first person signs in with the code the hub prints, which then stops working.
+    let setup = hub.setup_code().unwrap();
+    let verify = |email: &str, code: &str| Request::Verify { email: email.into(), name: "Someone".into(), code: code.into() };
+    teams(hub.answer(lead, &verify("lead@studio.example", &setup.to_lowercase()), &[]).unwrap());
+    assert!(hub.setup_code().is_none());
+    assert!(hub.answer(stranger, &verify("else@other.example", &setup), &[]).is_err(), "the setup code is spent");
+
+    let team = teams(hub.answer(lead, &Request::CreateTeam { name: "Book team".into() }, &[]).unwrap()).remove(0);
+    let pass_for = |email: &str| Request::Pass { team: team.id.clone(), email: email.into() };
+    assert!(hub.answer(lead, &pass_for("second@studio.example"), &[]).is_err(), "only for members");
+    hub.answer(lead, &Request::Invite { team: team.id.clone(), email: "second@studio.example".into() }, &[]).unwrap();
+    let code = pass(hub.answer(lead, &pass_for("second@studio.example"), &[]));
+    // It is the address's code alone, and it works once, from any computer.
+    assert!(hub.answer(stranger, &verify("else@other.example", &code), &[]).is_err());
+    assert_eq!(teams(hub.answer(second, &verify("second@studio.example", &code.replace('-', " ")), &[]).unwrap()).len(), 1);
+    assert!(hub.answer(stranger, &verify("second@studio.example", &code), &[]).is_err(), "a used code is gone");
+
+    // A member cannot make a code that signs a new computer in as someone else, only as themselves.
+    assert!(hub.answer(second, &pass_for("lead@studio.example"), &[]).is_err());
+    let own = pass(hub.answer(lead, &pass_for("lead@studio.example"), &[]));
+    // Wrong guesses throw a code away before it can be found.
+    for _ in 0..CODE_ATTEMPTS {
+        assert!(hub.answer(stranger, &verify("lead@studio.example", "AAAAA-AAAAA"), &[]).is_err());
+    }
+    assert!(hub.answer(laptop, &verify("lead@studio.example", &own), &[]).is_err());
+    let own = pass(hub.answer(lead, &pass_for("lead@studio.example"), &[]));
+    hub.save().unwrap();
+    drop(hub);
+    let mut hub = super::tests::hub(dir.path());
+    teams(hub.answer(laptop, &verify("lead@studio.example", &own), &[]).unwrap());
+    assert!(!fs::read_to_string(dir.path().join("hub.json")).unwrap().contains(&own), "codes are kept only as digests");
+}
+
 fn mailed_code_exists(dir: &Path, address: &str) -> bool {
     fs::read_dir(dir.join("outbox")).unwrap().any(|entry| entry.unwrap().path().to_string_lossy().contains(address))
 }
@@ -165,7 +214,7 @@ fn opening_a_published_document_wakes_a_room_an_editor_can_enter() {
     };
     ask(&mut hub, &mut client, Request::SignIn { email: "lead@studio.example".into(), name: "Lead".into() }, Vec::new());
     let code = mailed_code(dir.path(), "lead@studio.example");
-    ask(&mut hub, &mut client, Request::Verify { email: "lead@studio.example".into(), code }, Vec::new());
+    ask(&mut hub, &mut client, Request::Verify { email: "lead@studio.example".into(), name: String::new(), code }, Vec::new());
     let team = teams(ask(&mut hub, &mut client, Request::CreateTeam { name: "Book team".into() }, Vec::new())).remove(0);
     let Response::Published(document) =
         ask(&mut hub, &mut client, Request::Publish { team: team.id, title: "Chapter one".into() }, sample_document())

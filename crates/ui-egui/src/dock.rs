@@ -13,7 +13,7 @@ pub const DOCK_TABS: &[(&str, &str, &str)] =
 /// (id, label, icon) of the other dock panels, which start in the iconic column.
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
     #[cfg(not(target_arch = "wasm32"))]
-    ("share", "Share & Comments", "panel-links"),
+    ("share", "Share & Comments", "panel-share"),
     ("stroke", "Stroke", "panel-stroke"),
     ("swatches", "Swatches", "panel-swatches"),
     ("color", "Color", "panel-color"),
