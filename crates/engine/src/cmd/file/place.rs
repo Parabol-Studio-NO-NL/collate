@@ -66,7 +66,10 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // A page of another layout (IDML or DesignCraft): its objects, as one group.
     let format = craft_file_formats::detect(&name, &bytes);
-    if shared {
+    // Text, Word and RTF files become stories, which a shared document carries like any other
+    // edit. Artwork must be a kind every peer can check and draw.
+    let text = designcraft_textimport::is_text_file(&name);
+    if shared && !text {
         if bytes.len() > MAX_SHARED_ARTWORK_BYTES {
             return Err(bad("file.place", SHARED_ARTWORK_LIMIT));
         }
@@ -82,7 +85,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
                     | craft_file_formats::Format::Pdf
             )
         ) {
-            return Err(bad("file.place", "shared documents can place PDF, PNG, JPEG, GIF, WebP, PSD and TIFF artwork"));
+            return Err(bad("file.place", "shared documents can place text and Word files, and PDF, PNG, JPEG, GIF, WebP, PSD and TIFF artwork"));
         }
     }
     if matches!(format, Some(craft_file_formats::Format::Idml | craft_file_formats::Format::DesignCraft)) {
@@ -103,7 +106,7 @@ pub(super) fn file_place(s: &mut Session, p: &Value) -> Result<Value> {
         return Ok(r);
     }
     // Text files (plain, Word, RTF) flow into frames.
-    if !shared && designcraft_textimport::is_text_file(&name) {
+    if text {
         return crate::cmd::place_text::place_text(s, p, &name, &bytes, link, before);
     }
     let want_w = p

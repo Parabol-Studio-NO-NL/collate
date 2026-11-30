@@ -520,9 +520,7 @@ impl DesignApp {
         ui.label(crate::rtl::widget(ui, RichText::new(tr(&lang, "Team documents")).font(crate::theme::semibold(15.0)).color(t.text_strong)));
         ui.add_space(8.0);
         if !c.team.signed_in() {
-            ui.label(
-                RichText::new(tr(&lang, "Sign in to open your team's documents from any computer and work on them together.")).color(t.text_dim),
-            );
+            ui.label(RichText::new(tr(&lang, "Sign in to see your team's documents.")).color(t.text_dim));
             ui.add_space(6.0);
             ui.scope(|ui| {
                 ui.set_max_width(300.0);
@@ -532,7 +530,7 @@ impl DesignApp {
             ui.horizontal_wrapped(|ui| action = team_picker(&mut c.team, &lang, ui));
             ui.add_space(8.0);
             if c.team.team.is_none() {
-                ui.label(RichText::new(tr(&lang, "Make a team to keep documents online and invite people to them.")).color(t.text_dim));
+                ui.label(RichText::new(tr(&lang, "Create a team to share documents with it.")).color(t.text_dim));
             } else if c.team.documents.is_empty() {
                 ui.label(RichText::new(tr(&lang, "No documents yet. Open a document and choose Share to add it to the team.")).color(t.text_dim));
             }
@@ -715,14 +713,7 @@ pub(super) fn show(c: &mut Collaboration, lang: &str, ui: &mut Ui, context: Pane
             return None;
         }
         ui.strong(tr(lang, "Your team"));
-        ui.label(
-            RichText::new(tr(
-                lang,
-                "Sign in to keep this document online for your team. No invitations to send, and it is there whenever someone opens Collate.",
-            ))
-            .small()
-            .color(t.text_dim),
-        );
+        ui.label(RichText::new(tr(lang, "Sign in to add this document to your team.")).small().color(t.text_dim));
         return sign_in(&mut c.team, &mut c.name, lang, ui, context.needs_address);
     }
     let me = c.team.account.as_ref().map(|account| account.email.clone()).unwrap_or_default();
@@ -794,9 +785,7 @@ pub(super) fn show(c: &mut Collaboration, lang: &str, ui: &mut Ui, context: Pane
                 if ui.add_enabled(!c.team.busy(), controls::primary_button_text(ui, label)).clicked() {
                     action = Some(TeamAction::Publish);
                 }
-                ui.label(
-                    RichText::new(tr(lang, "The team's hub keeps it online. You choose who in the team can open it.")).small().color(t.text_dim),
-                );
+                ui.label(RichText::new(tr(lang, "You choose who in the team can open it.")).small().color(t.text_dim));
             }
             ui.add_space(6.0);
             ui.strong(tr(lang, "Members"));

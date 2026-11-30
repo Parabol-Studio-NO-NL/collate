@@ -88,3 +88,35 @@ fn a_guest_edits_anything_and_both_editors_converge() {
     let [Operation::Document { patch }] = commit.proposal.edits.as_slice() else { panic!("the move was not a document patch") };
     assert!(patch.stories().is_empty(), "{:?}", patch.changes);
 }
+
+#[test]
+fn a_guest_places_text_and_word_files_and_both_editors_converge() {
+    let (seed, [.., text]) = seed();
+    let mut host = editor(&seed, "Host");
+    let mut guest = editor(&seed, "Guest");
+    host.connect_collaboration(true).unwrap();
+    wait_for(&mut [&mut host], "host starts", |apps| room(apps[0]).can_edit() && room(apps[0]).invitation.is_some());
+    join(&mut guest, room(&host).invitation.as_deref().unwrap());
+    wait_for(&mut [&mut host, &mut guest], "guest joins", |apps| room(apps[1]).can_edit());
+
+    let encode = |bytes: &[u8]| designcraft_engine::cmd::base64_encode(bytes);
+    // A plain text file into a new frame.
+    let notes = "Shared notes\nSecond paragraph";
+    let placed =
+        guest.run("file.place", json!({"name": "notes.txt", "base64": encode(notes.as_bytes()), "rect": [40, 450, 300, 600], "page": 1})).unwrap();
+    let story = StoryId(placed["story"].as_u64().unwrap());
+    // A new text frame is confirmed before the next edit, as one drawn with the Type tool is.
+    settle(&mut host, &mut guest, "the placed frame is confirmed");
+    // An RTF file at an insertion point in the host's text frame.
+    let Some(designcraft_doc::Content::Text(frame)) = document(&guest).item(ItemId(text)).map(|item| item.content.clone()) else {
+        panic!("not a text frame")
+    };
+    let frame_story = frame.story;
+    guest.run("text.select", json!({"story": frame_story.0, "anchor": 0, "focus": 0})).unwrap();
+    guest.run("file.place", json!({"name": "lead.rtf", "base64": encode(br"{\rtf1 {\b Lead }}")})).unwrap();
+    settle(&mut host, &mut guest, "placed text reaches the host");
+
+    let doc = document(&host);
+    assert_eq!(doc.story(story).map(|story| story.text.as_str()), Some("Shared notes\nSecond paragraph"));
+    assert!(doc.story(frame_story).unwrap().text.starts_with("Lead Columns of text"), "{}", doc.story(frame_story).unwrap().text);
+}

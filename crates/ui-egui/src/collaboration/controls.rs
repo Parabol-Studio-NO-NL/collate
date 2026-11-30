@@ -199,15 +199,16 @@ impl DesignApp {
 
     pub(crate) fn collaboration_button(&mut self, ui: &mut Ui) {
         let lang = self.ui.language.clone();
-        let label = match &self.collaboration.room {
-            None => "Share",
-            Some(room) if room.fatal => "Not connected",
-            Some(room) if room.online => "Sharing",
-            Some(room) if room.has_joined => "Reconnecting…",
-            Some(_) => "Connecting…",
+        // Filled while the document is not shared or is live; outlined while it is not reachable.
+        let (label, filled) = match &self.collaboration.room {
+            None => ("Share", true),
+            Some(room) if room.fatal => ("Not connected", false),
+            Some(room) if room.online => ("Sharing", true),
+            Some(room) if room.has_joined => ("Reconnecting…", false),
+            Some(_) => ("Connecting…", false),
         };
-        let button = Button::new(crate::rtl::widget(ui, tr(&lang, label))).min_size(egui::vec2(0.0, 24.0));
-        if ui.add(button).clicked() {
+        let live = self.collaboration.room.as_ref().is_some_and(|room| room.online && !room.fatal);
+        if share_pill(ui, tr(&lang, label), filled, live).clicked() {
             let _ = self.run("app.shareDocument", serde_json::Value::Null);
         }
         // The other people in the room, beside the button that opened it.
@@ -242,6 +243,54 @@ impl DesignApp {
             self.status(message);
         }
     }
+}
+
+/// Text that reads on `fill`: white on a dark accent, black on a light one.
+pub(super) fn text_on(fill: Color32) -> Color32 {
+    let [r, g, b, _] = fill.to_normalized_gamma_f32();
+    if 0.299 * r + 0.587 * g + 0.114 * b > 0.6 { Color32::BLACK } else { Color32::WHITE }
+}
+
+/// The app bar's Share button: a pill with the two-people icon. `live` adds a dot for a room that
+/// is connected.
+fn share_pill(ui: &mut Ui, label: &str, filled: bool, live: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let font = crate::theme::semibold(12.5);
+    let ink = if filled { text_on(t.accent_strong) } else { t.text_strong };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+    let (icon, gap, pad, height) = (14.0, 6.0, 12.0, 24.0);
+    let dot = if live { 6.0 + gap } else { 0.0 };
+    let width = pad + icon + gap + galley.size().x + dot + pad;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let radius = height / 2.0;
+    if filled {
+        let fill = if response.is_pointer_button_down_on() {
+            t.accent_strong.gamma_multiply(0.85)
+        } else if response.hovered() {
+            t.accent
+        } else {
+            t.accent_strong
+        };
+        painter.rect_filled(rect, radius, fill);
+    } else {
+        painter.rect(rect, radius, if response.hovered() { t.hover } else { t.button }, Stroke::new(1.0, t.accent_strong), egui::StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Outside);
+    }
+    let mut x = rect.min.x + pad;
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(x + icon / 2.0, rect.center().y), egui::vec2(icon, icon));
+    crate::icons::paint(painter, icon_rect, "panel-share", ink);
+    x += icon + gap;
+    crate::rtl::paint(painter, egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, crate::theme::semibold(12.5), ink);
+    if live {
+        x += galley.size().x + gap;
+        painter.circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.0, ink);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
 }
 
 /// A person's initials on their colour. `ring` marks the person the view follows.
@@ -690,7 +739,7 @@ pub(super) fn primary_button<'a>(ui: &Ui, lang: &str, label: &'a str) -> Button<
 /// A primary action whose label carries a name.
 pub(super) fn primary_button_text<'a>(ui: &Ui, label: String) -> Button<'a> {
     let t = Tokens::get(ui.ctx());
-    Button::new(RichText::new(label).color(Color32::WHITE)).fill(t.accent_strong).min_size(egui::vec2(0.0, 24.0))
+    Button::new(RichText::new(label).color(text_on(t.accent_strong))).fill(t.accent_strong).min_size(egui::vec2(0.0, 24.0))
 }
 
 fn artwork_progress(ui: &mut Ui, lang: &str, progress: super::attachments::ArtworkProgress) {

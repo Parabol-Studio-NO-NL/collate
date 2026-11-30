@@ -70,7 +70,7 @@ collate-hub serve DATA_DIR --mail-command /usr/local/bin/collate-send-mail
 
 For a few people, a free plan is plenty:
 
-- **A Google Workspace or Gmail account** with an app password sends through `smtp.gmail.com`, up to about 500 messages a day, with no domain setup.
+- **A Google Workspace or Gmail account** with an app password sends through `smtp.gmail.com`, with no domain setup. The account needs 2-Step Verification, and a Workspace admin must allow app passwords. On a Mac, keep the password in the Keychain (`security add-generic-password -s collate-hub-smtp -a ADDRESS -w`) and read it in the script with `security find-generic-password -s collate-hub-smtp -a ADDRESS -w`. A hub with a fixed public address can use Workspace's SMTP relay service instead, allowed by IP address, with no password at all.
 - **Resend** (3,000 messages a month, 100 a day) or **Brevo** (300 a day) send from your own domain once you add their DNS records.
 
 A script for any SMTP service, using `curl`:
@@ -79,8 +79,11 @@ A script for any SMTP service, using `curl`:
 #!/bin/sh
 # /usr/local/bin/collate-send-mail: sends one message through SMTP.
 # Keep SMTP_USER and SMTP_PASSWORD in the hub's service environment, not in this file.
+# Names with letters such as æ, ø and å need an encoded subject.
+SUBJECT="=?UTF-8?B?$(printf %s "$COLLATE_MAIL_SUBJECT" | base64 | tr -d '\n')?="
 {
-  printf 'From: Collate <%s>\r\nTo: %s\r\nSubject: %s\r\n\r\n' "$SMTP_USER" "$COLLATE_MAIL_TO" "$COLLATE_MAIL_SUBJECT"
+  printf 'From: Collate <%s>\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n' \
+    "$SMTP_USER" "$COLLATE_MAIL_TO" "$SUBJECT"
   cat
 } | curl --silent --show-error --ssl-reqd --url "smtps://smtp.gmail.com:465" \
     --user "$SMTP_USER:$SMTP_PASSWORD" --mail-from "$SMTP_USER" --mail-rcpt "$COLLATE_MAIL_TO" --upload-file -

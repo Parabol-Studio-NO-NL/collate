@@ -491,10 +491,10 @@ fn the_control_panel_grid_button_keeps_first_line_only() {
     assert_eq!(crate::panels::text_attrs(&mut h.state_mut().app).unwrap()["para"]["gridAlign"], "none");
 }
 
-/// The default text controls surface common formatting in either group, and the focused views
-/// still make the rest of each group available in a narrower window.
+/// The text Control panel starts on the character controls; ¶ switches to the paragraph controls
+/// and A back, by mouse or keyboard, and each group's controls apply.
 #[test]
-fn the_type_control_panel_shows_both_groups_by_default() {
+fn the_type_control_panel_switches_between_character_and_paragraph_controls() {
     let mut app = app();
     app.run("file.new", serde_json::json!({})).unwrap();
     let f = app.run("frame.create", serde_json::json!({"rect": [72, 72, 400, 300], "content": "text", "text": "Bulbs"})).unwrap();
@@ -511,27 +511,27 @@ fn the_type_control_panel_shows_both_groups_by_default() {
         h.run_steps(3);
     };
     let has = |h: &egui_kittest::Harness<'static, test_window::Window>, label: &str| h.query_all_by_label(label).any(|n| in_bar(n.rect()));
-    for label in ["Font Size", "Leading", "Align center", "Left Indent", "Space After"] {
+    for label in ["Font Size", "Leading", "Small Caps", "Vertical Scale"] {
         assert!(h.query_all_by_label(label).any(|n| bar.contains_rect(n.rect())), "{label} should be visible in the default Control panel");
     }
-    click(&mut h, "Align center");
-    assert_eq!(crate::panels::text_attrs(&mut h.state_mut().app).unwrap()["para"]["align"], "center");
-    click(&mut h, "Character Formatting Controls");
-    assert!(has(&h, "Small Caps") && has(&h, "Vertical Scale") && !has(&h, "Drop Cap Number of Lines"));
+    assert!(!has(&h, "Drop Cap Number of Lines"), "the default Control panel shows the character controls");
     click(&mut h, "Small Caps");
     click(&mut h, "Paragraph Formatting Controls");
-    assert!(has(&h, "Drop Cap Number of Lines") && has(&h, "Space Before") && !has(&h, "Small Caps"));
+    assert!(has(&h, "Drop Cap Number of Lines") && has(&h, "Space Before") && has(&h, "Left Indent") && !has(&h, "Small Caps"));
+    click(&mut h, "Align center");
+    assert_eq!(crate::panels::text_attrs(&mut h.state_mut().app).unwrap()["para"]["align"], "center");
     click(&mut h, "Align to Baseline Grid");
     click(&mut h, "Align right");
     let a = crate::panels::text_attrs(&mut h.state_mut().app).unwrap();
     assert_eq!(a["chars"]["capitalization"], "smallCaps");
     assert_eq!(a["para"]["gridAlign"], "allLines");
     assert_eq!(a["para"]["align"], "right");
-    h.get_by_label("All Text Controls").focus();
+    // The mode buttons work from the keyboard.
+    h.get_by_label("Character Formatting Controls").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
-    assert!(has(&h, "Small Caps") && has(&h, "Drop Cap Number of Lines"));
+    assert!(has(&h, "Small Caps") && !has(&h, "Drop Cap Number of Lines"));
 }
 
 /// Show Right-to-Left Features adds Left-to-Right and Right-to-Left Paragraph Direction buttons
