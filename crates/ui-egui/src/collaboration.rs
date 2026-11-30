@@ -17,6 +17,7 @@ pub mod server;
 mod shared_artwork;
 mod storage;
 mod story_sync;
+mod team;
 #[cfg(test)]
 mod tests;
 mod text_selection;
@@ -30,7 +31,7 @@ use std::{
 };
 
 use designcraft_collab::automerge_stories::StoryTransaction;
-use designcraft_collab::{Operation, Replica, RoomProtocol, layers::LayerEdit};
+use designcraft_collab::{Operation, Replica, RoomProtocol, document_patch::DocumentPatch, layers::LayerEdit};
 use designcraft_collab_core::{ActorId, Event, MAX_PAYLOAD, Peer, Session as Transport};
 use designcraft_doc::{Document, LayerId, PageId, Selection, SpreadRef};
 use designcraft_engine::{DeferredEdit, Session};
@@ -130,7 +131,7 @@ fn encode_edit_for_protocol(message: Message, protocol: RoomProtocol) -> Result<
 }
 
 fn accepts_chunked_edit(proposal: &Proposal) -> bool {
-    proposal.story_transaction.is_some()
+    proposal.is_draft()
         || proposal.edits.iter().any(|edit| edit.changes_artwork() || matches!(edit, Operation::CreateText { .. } | Operation::Text { .. }))
         || matches!(proposal.edits.as_slice(), [Operation::CreateComment { anchor, .. }] if anchor.is_text())
 }
@@ -248,12 +249,14 @@ pub(crate) struct Collaboration {
     copied: Option<Instant>,
     /// Whether the saved display name has been offered this session.
     name_restored: bool,
+    team: team::TeamSpace,
 }
 
 impl DesignApp {
     pub(crate) fn poll_collaboration(&mut self, ctx: &egui::Context) {
         self.poll_linked_copy(ctx);
         self.poll_seed_download(ctx);
+        self.poll_team(ctx);
         let Some(room) = self.collaboration.room.as_mut() else { return };
         let Some(st) = self.session.documents().iter().find(|st| st.uid == room.doc_uid) else {
             self.session.defer_document_edits(None);
@@ -283,7 +286,9 @@ impl DesignApp {
 
     /// Complete a story draft in the input event, before paint and without polling the transport.
     pub(crate) fn apply_local_story_edit(&mut self, id: &str, inside_story: bool) -> Result<(), String> {
-        if !designcraft_engine::is_deferred_story_command(id, inside_story) {
+        // Rooms that queue layout edits show every edit at once, not only typing.
+        let drafts_layout = self.collaboration.room.as_ref().is_some_and(|room| room.protocol.is_automerge());
+        if !drafts_layout && !designcraft_engine::is_deferred_story_command(id, inside_story) {
             return Ok(());
         }
         let Some(room) =
@@ -353,8 +358,10 @@ impl DesignApp {
         Some(room.queue_proposal(&mut self.session, Vec::new(), Some(action)))
     }
 
+    /// Bring the Share panel forward in the dock.
     pub(crate) fn open_collaboration_dialog(&mut self) {
         self.collaboration.open = true;
+        let _ = crate::panel_docking::command(self, "window.panel.activate", &serde_json::json!({"panel": "share"}));
     }
 
     fn start_seed_download(&mut self) -> Result<(), String> {
@@ -681,12 +688,13 @@ impl Room {
             && !self.story_queue_blocked
             && self.local.is_some()
             && self.pending.len() < MAX_QUEUED_STORY_EDITS
-            && self.pending.front().is_none_or(|pending| pending.story_transaction.is_some())
+            && self.pending.front().is_none_or(Proposal::is_draft)
             && matches!(self.mode, Mode::Guest { ready, .. } if ready || self.has_joined && !self.online && self.storage.is_durable())
     }
 
     fn update_edit_policy(&self, session: &mut Session) {
         session.set_deferred_edit_policy(self.can_edit(), self.can_draft_story(), self.story_draft.is_some());
+        session.set_deferred_layout_drafts(self.protocol.is_automerge());
     }
 
     fn restore_story_draft(&mut self, session: &mut Session) {
@@ -744,7 +752,7 @@ impl Room {
             return;
         }
         let (Mode::Guest { ready: true, .. }, Some(pending)) = (&self.mode, self.pending.front()) else { return };
-        if pending.story_transaction.is_some() {
+        if pending.is_draft() {
             if let Err(error) = self.story_sender.advance(&self.pending, self.protocol, |frame| self.transport.submit(frame)) {
                 self.stop_with_error(&error);
             }
@@ -1121,15 +1129,88 @@ impl Room {
             self.pending_story_selection = selection;
             return self.queue_transaction(session, Vec::new(), None, Some(transaction)).inspect_err(|_| self.pending_story_selection = None);
         }
+        let selections = edit.before_selection.text.zip(edit.after_selection.text);
+        let typed = || self.replica.capture_selected(&edit.before, &edit.after, &actor.to_string(), self.next_sequence, selections);
+        if self.protocol.is_automerge() {
+            // Artwork keeps its streamed transfer, and new text frames, pages and layers keep the
+            // typed operations that give them the same identity on every peer. Every other change
+            // is a document patch, shown at once and merged on the host property by property.
+            match typed() {
+                Ok(edits) if self.pending.is_empty() && edits.iter().any(prefers_typed) => return self.queue_typed(session, &edit, edits),
+                _ => return self.capture_patch(session, edit),
+            }
+        }
         if !self.pending.is_empty() {
             return Err("Wait for your story edits to sync before changing the layout.".into());
         }
-        let selections = edit.before_selection.text.zip(edit.after_selection.text);
-        let edits = self
-            .replica
-            .capture_selected(&edit.before, &edit.after, &actor.to_string(), self.next_sequence, selections)
-            .map_err(|error| error.to_string())?;
-        self.frame_entry = typing::FrameEntry::capture(self.next_sequence, &edit, &edits);
+        let edits = typed().map_err(|error| error.to_string())?;
+        self.queue_typed(session, &edit, edits)
+    }
+
+    /// Any change to the document, as a patch. A guest sees it straight away and keeps working
+    /// while it syncs; the host applies it at once.
+    fn capture_patch(&mut self, session: &mut Session, edit: DeferredEdit) -> Result<(), String> {
+        let patch = DocumentPatch::diff(&edit.before, &edit.after).map_err(|error| error.to_string())?;
+        if patch.is_empty() {
+            return Ok(());
+        }
+        let edits = vec![Operation::Document { patch: Box::new(patch) }];
+        if matches!(self.mode, Mode::Host { .. }) {
+            self.queue_local(session, edits)?;
+            let st = session.document_by_uid_mut(self.doc_uid).ok_or("The shared document closed.")?;
+            let mut selection = edit.after_selection;
+            selection.items.retain(|id| st.doc.item(*id).is_some());
+            st.selection = selection;
+            if st.doc.layer(edit.after_layer).is_some() {
+                st.active_layer = edit.after_layer;
+            }
+            return Ok(());
+        }
+        if !self.can_draft_story() {
+            return Err("Wait for your edits to sync before making more changes.".into());
+        }
+        // The replica that matches what is on screen, with this change in it.
+        let mut visible = self.story_draft.as_ref().map_or_else(|| self.replica.clone(), |draft| draft.visible.clone());
+        let mut shown = (*edit.before).clone();
+        visible.apply(&mut shown, &edits).map_err(|error| error.to_string())?;
+        self.queue_transaction(session, edits, None, None)?;
+        let confirmed = self.story_draft.as_ref().map_or(edit.before, |draft| draft.confirmed.clone());
+        self.story_draft = Some(story_sync::Draft { confirmed, visible });
+        let st = session.document_by_uid_mut(self.doc_uid).ok_or("The shared document closed.")?;
+        install_document(st, edit.after);
+        st.selection = edit.after_selection;
+        if st.doc.layer(edit.after_layer).is_some() {
+            st.active_layer = edit.after_layer;
+        }
+        Ok(())
+    }
+
+    /// Remove the first queued patch after the host declined it, and show the rest again.
+    fn drop_front_draft(&mut self, session: &mut Session) {
+        self.pending.pop_front();
+        let saved = if self.pending.is_empty() {
+            self.storage.write(self.history.iter().map(|(c, _)| c), &self.pending, self.next_sequence)
+        } else {
+            self.storage.write_story_outbox(self.revision, &self.pending, self.next_sequence)
+        };
+        if let Err(error) = saved {
+            self.stop_with_error(&error);
+            return;
+        }
+        self.sending_proposal = None;
+        self.last_send = None;
+        self.story_sender = Default::default();
+        if let Some(draft) = self.story_draft.take()
+            && let Some(st) = session.document_by_uid_mut(self.doc_uid)
+        {
+            let rebased = story_sync::rebase(&draft.confirmed, &self.replica, self.storage.identity().actor(), &self.pending);
+            self.install_rebased(st, rebased, draft.confirmed.clone(), Some(draft), &self.replica.clone());
+        }
+        self.error = Some("One of your changes could not be shared, so it was undone. Your other changes are still syncing.".into());
+    }
+
+    fn queue_typed(&mut self, session: &mut Session, edit: &DeferredEdit, edits: Vec<Operation>) -> Result<(), String> {
+        self.frame_entry = typing::FrameEntry::capture(self.next_sequence, edit, &edits);
         self.layer_entry =
             matches!(edits.as_slice(), [Operation::Layer { edit: LayerEdit::Create { .. } }]).then_some((self.next_sequence, edit.before_layer));
         let result = self.queue_local(session, edits);
@@ -1166,8 +1247,8 @@ impl Room {
         if matches!(self.mode, Mode::Host { .. }) {
             self.next_sequence = next_sequence;
             self.admit(session, actor, proposal)
-        } else if self.pending.is_empty() || proposal.story_transaction.is_some() && self.can_draft_story() {
-            let is_story = proposal.story_transaction.is_some();
+        } else if self.pending.is_empty() && !proposal.is_draft() || proposal.is_draft() && self.can_draft_story() {
+            let is_story = proposal.is_draft();
             self.pending.push_back(proposal);
             let saved = if is_story {
                 self.storage.write_story_outbox(self.revision, &self.pending, next_sequence)
@@ -1296,6 +1377,11 @@ impl Room {
         if proposal.story_transaction.is_some() {
             // Later changes can depend on this one. Retain the entire outbox and the visible draft.
             self.block_story_queue();
+            return;
+        }
+        if proposal.is_draft() {
+            // A document patch the host could not use: undo just that change and keep the rest.
+            self.drop_front_draft(session);
             return;
         }
         let submitted = typing::submitted_typing(proposal);
@@ -1504,6 +1590,14 @@ impl Room {
             }
         }
     }
+}
+
+/// Edits that keep their typed operation when nothing is queued: artwork travels by content, and
+/// new stories, pages and layers get identities every peer resolves the same way.
+fn prefers_typed(operation: &Operation) -> bool {
+    operation.changes_artwork()
+        || operation.new_text_frame().is_some()
+        || matches!(operation, Operation::DeleteText { .. } | Operation::Page { .. } | Operation::Layer { .. })
 }
 
 /// Artwork an edit adds or replaces is shared at a size every peer can decode.

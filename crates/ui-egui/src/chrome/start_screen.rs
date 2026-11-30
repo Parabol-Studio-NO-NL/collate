@@ -32,6 +32,8 @@ pub fn start_screen(app: &mut DesignApp, ui: &mut egui::Ui) {
                         }
                     }
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                app.team_home(ui);
                 recent_files(app, ui);
                 ui.add_space(24.0);
                 ui.label(crate::rtl::widget(

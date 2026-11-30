@@ -108,7 +108,7 @@ pub(super) async fn run(worker: &mut Worker, endpoint: &Endpoint, local: Peer, r
     }
 }
 
-fn advertised_address(endpoint: &Endpoint) -> EndpointAddr {
+pub(super) fn advertised_address(endpoint: &Endpoint) -> EndpointAddr {
     let mut address = endpoint.addr();
     for socket in endpoint.bound_sockets() {
         // A wildcard listener also accepts connections from the same Mac. Iroh

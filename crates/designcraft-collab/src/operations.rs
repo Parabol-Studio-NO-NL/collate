@@ -304,6 +304,10 @@ pub enum Operation {
         index: u32,
         item: Box<RestoredItem>,
     },
+    /// Any other change to the document, merged property by property. See [`crate::document_patch`].
+    Document {
+        patch: Box<crate::document_patch::DocumentPatch>,
+    },
 }
 
 /// A deleted top-level object without text, as its author last saw it.
@@ -339,7 +343,11 @@ impl Operation {
     }
 
     pub fn changes_artwork(&self) -> bool {
-        matches!(self, Self::CreateGraphic { .. } | Self::SetGraphic { .. })
+        match self {
+            Self::CreateGraphic { .. } | Self::SetGraphic { .. } => true,
+            Self::Document { patch } => !patch.artwork.is_empty(),
+            _ => false,
+        }
     }
 
     /// Host-derived compensation, which only shared history may request.
@@ -413,6 +421,8 @@ impl Operation {
     /// checked against their spread, and replies have independent IDs.
     pub fn conflicts(&self, other: &Self) -> bool {
         match (self, other) {
+            // Document patches merge last-writer-wins instead of declining.
+            (Self::Document { .. }, _) | (_, Self::Document { .. }) => false,
             (Self::Page { .. }, _) | (_, Self::Page { .. }) => true,
             (Self::Layer { edit: a }, Self::Layer { edit: b }) => a.conflicts(b),
             (Self::Layer { edit }, other) | (other, Self::Layer { edit }) => {

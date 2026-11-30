@@ -15,7 +15,7 @@ impl DesignApp {
             self.quit_requested = false;
             self.close_requested_pending = false;
             self.cancel_quit();
-            self.collaboration.open = true;
+            self.open_collaboration_dialog();
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
             ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

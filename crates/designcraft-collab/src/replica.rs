@@ -549,7 +549,9 @@ impl Replica {
                 | Operation::Layer { .. }
                 | Operation::Text { .. }
                 | Operation::CreateComment { .. }
-                | Operation::Reply { .. } => return Ok(None),
+                | Operation::Reply { .. }
+                // A patch's undo is the reverse patch, which the room computes as it applies it.
+                | Operation::Document { .. } => return Ok(None),
             };
             inverse.push(restore);
         }
@@ -576,7 +578,9 @@ impl Replica {
         }
         // Structural edits must pass conflict checks as their own transaction.
         if operations.len() > 1
-            && operations.iter().any(|operation| matches!(operation, Operation::Page { .. } | Operation::Layer { .. } | Operation::DeleteText { .. }))
+            && operations.iter().any(|operation| {
+                matches!(operation, Operation::Page { .. } | Operation::Layer { .. } | Operation::DeleteText { .. } | Operation::Document { .. })
+            })
         {
             return Err(Error::UnsupportedEdit);
         }
@@ -643,8 +647,39 @@ impl Replica {
                 Operation::CreateComment { id, anchor, text } => self.create_comment(document, id, anchor, text)?,
                 Operation::Reply { thread, id, text } => self.reply(thread, id, text)?,
                 Operation::SetResolved { thread, resolved } => self.comment_mut(thread)?.resolved = *resolved,
+                Operation::Document { patch } => self.apply_document_patch(document, patch)?,
             }
         }
+        Ok(())
+    }
+
+    /// Apply a document patch and bring identities and text history up to date with it. Objects
+    /// a patch creates keep their native ID on every peer, because every peer applies the same
+    /// commits in the same order. Text history restarts for stories a patch rewrote.
+    fn apply_document_patch(&mut self, document: &mut Document, patch: &crate::document_patch::DocumentPatch) -> Result<(), Error> {
+        if !self.protocol.is_automerge() {
+            return Err(Error::UnsupportedEdit);
+        }
+        let updated = patch.apply(document)?;
+        for story in patch.stories() {
+            self.text.remove(&story);
+            self.automerge.remove(story);
+        }
+        let present: BTreeSet<ItemId> = updated.spreads.iter().flat_map(|spread| spread.items.iter()).map(|item| item.id).collect();
+        let gone: Vec<ItemId> = self.ids.keys().filter(|id| !present.contains(id)).copied().collect();
+        for id in gone {
+            if let Some(shared) = self.ids.remove(&id) {
+                self.items.insert(shared, None);
+            }
+        }
+        for id in present {
+            if let std::collections::btree_map::Entry::Vacant(entry) = self.ids.entry(id) {
+                let shared = self.items.iter().find(|(_, local)| **local == Some(id)).map_or(SharedId::Seed(id), |(shared, _)| shared.clone());
+                self.items.insert(shared.clone(), Some(id));
+                entry.insert(shared);
+            }
+        }
+        *document = updated;
         Ok(())
     }
 

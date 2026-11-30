@@ -27,7 +27,7 @@ pub struct Peer {
 mod native;
 
 #[cfg(all(feature = "native", not(target_arch = "wasm32")))]
-pub use native::{Event, Identity, MAX_PAYLOAD, Session};
+pub use native::{Event, Identity, MAX_PAYLOAD, Session, hub};
 
 #[cfg(all(feature = "secure-journal", target_os = "macos"))]
 pub mod journal;

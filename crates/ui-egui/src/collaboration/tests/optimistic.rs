@@ -56,10 +56,11 @@ fn guest_edits_twice_without_waiting_and_keeps_the_caret_through_overlap() {
     assert_eq!(text(&host, story), SEED_TEXT);
     assert_eq!(room(&host).revision, 0);
 
-    let frame = json!({"rect": [350, 36, 500, 250], "content": "unassigned"});
-    assert!(guest.run("frame.create", frame.clone()).is_err());
-    assert_eq!(document(&guest).spreads[0].items.len(), seed.spreads[0].items.len());
+    // A layout edit queues behind the story drafts and shows at once, without waiting for them.
+    guest.run("object.textFrameOptions", json!({"columns": 2})).unwrap();
+    assert_eq!(columns(&guest, story), 2);
     assert_eq!(text(&guest, story), "ABΩβCD");
+    assert_eq!(room(&guest).pending.len(), 3);
 
     // The host has never polled the proposals and replaces the original B and C.
     // The latter's deletion also exercises restoring the guest caret at a changed boundary.
@@ -70,9 +71,9 @@ fn guest_edits_twice_without_waiting_and_keeps_the_caret_through_overlap() {
         room(apps[0]).revision == 3
     });
     assert_eq!(room(&guest).revision, 0);
-    assert_eq!(room(&guest).pending.len(), 2);
-    wait_for(&mut [&mut host, &mut guest], "both queued changes and the overlapping replacement converge", |apps| {
-        apps.iter().all(|app| room(app).revision == 3 && room(app).pending.is_empty())
+    assert_eq!(room(&guest).pending.len(), 3);
+    wait_for(&mut [&mut host, &mut guest], "the queued changes and the overlapping replacement converge", |apps| {
+        apps.iter().all(|app| room(app).revision == 4 && room(app).pending.is_empty())
     });
     let merged = text(&guest, story);
     assert_eq!(merged, text(&host, story));
@@ -83,13 +84,14 @@ fn guest_edits_twice_without_waiting_and_keeps_the_caret_through_overlap() {
     assert!(caret.is_caret());
     assert_eq!(caret.story, story);
     assert!(merged.get(..caret.focus).is_some_and(|before| before.ends_with("Ωβ")), "caret moved away from the guest's last insertion");
-
-    guest.run("frame.create", frame).unwrap();
-    wait_for(&mut [&mut host, &mut guest], "structure can change again after the drafts are confirmed", |apps| {
-        apps.iter().all(|app| room(app).revision == 4 && room(app).pending.is_empty())
-    });
     assert_eq!(document(&host), document(&guest));
-    assert_eq!(document(&host).spreads[0].items.len(), seed.spreads[0].items.len() + 1);
+    assert_eq!(columns(&host, story), 2);
+}
+
+/// The column count of the frame holding `story`.
+fn columns(app: &DesignApp, story: StoryId) -> u32 {
+    let doc = document(app);
+    doc.spreads.iter().flat_map(|spread| &spread.items).find_map(|item| item.text_frame().filter(|frame| frame.story == story)).unwrap().options.columns
 }
 
 #[test]

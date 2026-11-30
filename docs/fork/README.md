@@ -2,7 +2,16 @@
 
 Collate is an open-source collaborative desktop publishing fork of DesignCraft. Sharing uses the peer transport adapted from Repro With Friends.
 
+## Work as a team
+
+Experimental. A studio can run a [Collate hub](hub.md): one always-on program on a Mac mini or a small VPS that signs people in by email, keeps their teams and hosts every team document. On the Home screen, sign in under **Team documents** and select a document to open it. To put a document on the hub, open **Share** and choose **Add this document to** the team, then choose who in the team can open it. Nobody passes an invitation around.
+
+The **Share** button in the top bar opens the **Share & Comments** panel in the dock, beside the other panels. It holds the team, the people in the document, who can open it, and the comments.
+
 ## Share a document
+
+Without a hub, one Mac hosts the room and the others join with an invitation. In the **Share** panel these steps are under **Share with an invitation instead**.
+
 
 1. Open a saved `.designcraft` file on the hosting Mac. A room can include bounded embedded PDF, PNG, JPEG, GIF and WebP artwork. Linked files and data merges need a standalone document.
 2. On the hosting Mac, select **Share** in the top bar, enter your name and select **Start sharing**. Collate remembers the name for next time. **Let people join from other networks** uses the encrypted iroh relay when a direct connection is not possible. Leave it off when everyone is on the same network.
@@ -14,7 +23,7 @@ Collate is an open-source collaborative desktop publishing fork of DesignCraft. 
 
 The top bar shows a badge for each other person in the room, and the **Share** button reads **Sharing**, **Reconnecting…** or **Not connected**. Each person has one colour for their badge, their pointer and the outline of what they selected. Everyone in the room sees the same colours. A notice above the page says when someone joins or leaves.
 
-Select a badge and choose **Go to** to scroll to the page that person is working on. **Layout > Go Back** returns. **Follow** keeps their pointer in view as they move between pages, at your own zoom. A frame in their colour surrounds the page while you follow. Scroll, zoom or choose **Stop following** to take the view back. The **Share** window lists everyone with the page they are on and the same two actions.
+Select a badge and choose **Go to** to scroll to the page that person is working on. **Layout > Go Back** returns. **Follow** keeps their pointer in view as they move between pages, at your own zoom. A frame in their colour surrounds the page while you follow. Scroll, zoom or choose **Stop following** to take the view back. The **Share** panel lists everyone with the page they are on and the same two actions.
 
 The host ends the room with **Stop sharing**, and Collate asks first when other people are in it. Guests use **Leave room**.
 
@@ -111,6 +120,7 @@ guest edit queued, and the edit reached both editors when the host resumed.
 The guest left and rejoined after a new host edit. The two saved archives
 reopened with matching geometry.
 
+- [Run a Collate hub](hub.md)
 - [Architecture](architecture.md)
 - [Collaboration protocol](collaboration-protocol.md)
 - [Integrating DesignCraft upstream](upstream-sync.md)

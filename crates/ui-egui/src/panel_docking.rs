@@ -133,6 +133,7 @@ const ICON_GROUPS: &[&[&str]] = &[
     &["media", "transitions"],
     &["articles", "tags"],
     &["book", "dataMerge", "scripts"],
+    &["share"],
 ];
 
 /// A workspace's iconic column of the panels not placed yet: its named `icon_groups`
@@ -1265,6 +1266,7 @@ fn floating_size(panel: &str) -> egui::Vec2 {
     match panel {
         "properties" | "pages" | "layers" => egui::vec2(300.0, 420.0),
         "modularGrid" => egui::vec2(300.0, 560.0),
+        "share" => egui::vec2(320.0, 520.0),
         "characterStyles" | "paragraphStyles" => egui::vec2(290.0, 340.0),
         "glyphs" | "library" | "links" | "preflight" | "dataMerge" => egui::vec2(320.0, 400.0),
         _ => egui::vec2(280.0, 360.0),

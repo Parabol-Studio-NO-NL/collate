@@ -127,15 +127,18 @@ pub(super) fn rebase(
     actor: ActorId,
     pending: &VecDeque<Proposal>,
 ) -> Result<(Arc<Document>, Option<Draft>), String> {
-    if !pending.front().is_some_and(|p| p.story_transaction.is_some()) {
+    if !pending.front().is_some_and(Proposal::is_draft) {
         return Ok((confirmed.clone(), None));
     }
     let mut document = (**confirmed).clone();
     let mut visible = replica.clone();
     for proposal in pending {
         proposal.validate_story_transaction_for_protocol(replica.room_protocol())?;
-        let transaction = proposal.story_transaction.as_ref().ok_or("A story outbox also contains structural changes.")?;
-        visible.apply_automerge_text(&mut document, &actor.0, transaction).map_err(|error| error.to_string())?;
+        match &proposal.story_transaction {
+            Some(transaction) => visible.apply_automerge_text(&mut document, &actor.0, transaction).map_err(|error| error.to_string())?,
+            None if proposal.is_draft() => visible.apply(&mut document, &proposal.edits).map_err(|error| error.to_string())?,
+            None => return Err("A queued edit is waiting behind a change that needs the host first.".into()),
+        }
     }
     Ok((Arc::new(document), Some(Draft { confirmed: confirmed.clone(), visible })))
 }
@@ -191,6 +194,12 @@ fn resolve(updated: &Replica, mut selection: TextSel, anchor: &[u8], focus: &[u8
 }
 
 impl Proposal {
+    /// Shown to its author before the host confirms it, and queued behind earlier such edits:
+    /// story text and document patches. Both merge on the host instead of being declined.
+    pub(super) fn is_draft(&self) -> bool {
+        self.history_action.is_none() && (self.story_transaction.is_some() || matches!(self.edits.as_slice(), [Operation::Document { .. }]))
+    }
+
     pub(super) fn validate_story_transaction_for_protocol(&self, protocol: RoomProtocol) -> Result<(), String> {
         if let Some(transaction) = &self.story_transaction {
             if !protocol.is_automerge() || !protocol.is_supported() {
@@ -249,6 +258,13 @@ impl Commit {
             return Ok(replica.inverse_reversible_text(&self.actor.0, self.proposal.sequence, transaction));
         }
         let edits = &self.proposal.edits;
+        if let [Operation::Document { .. }] = edits.as_slice() {
+            // Undo writes back what this edit replaced, wherever it still applies.
+            let before = document.clone();
+            replica.apply(document, edits).map_err(|error| error.to_string())?;
+            let inverse = designcraft_collab::document_patch::DocumentPatch::diff(document, &before).map_err(|error| error.to_string())?;
+            return Ok(Some(vec![Operation::Document { patch: Box::new(inverse) }]));
+        }
         let inverse = replica.inverse_patch_batch(document, edits).map_err(|error| error.to_string())?;
         replica.apply(document, edits).map_err(|error| error.to_string())?;
         Ok(inverse)

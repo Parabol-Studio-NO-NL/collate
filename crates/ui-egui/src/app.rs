@@ -309,8 +309,6 @@ impl DesignApp {
         dialogs::show(self, &ctx);
         about::show(self, &ctx);
         updates_ui::show(self, &ctx);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.show_collaboration(&ctx);
         menus::palette(self, &ctx);
         // The IME is observed once, here: after the canvas, the floating panels, the story editor,
         // dialogs and Quick Apply have all applied this pass's commands and focus changes.

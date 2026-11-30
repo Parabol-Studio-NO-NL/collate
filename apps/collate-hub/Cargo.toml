@@ -1,0 +1,25 @@
+[package]
+name = "collate-hub"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Always-on home for a studio's Collate teams and documents"
+
+[features]
+default = ["automerge-rooms"]
+automerge-rooms = ["designcraft-ui-egui/automerge-rooms"]
+
+[lints]
+workspace = true
+
+[target.'cfg(unix)'.dependencies]
+designcraft-ui-egui = { workspace = true }
+designcraft-collab-core = { path = "../../crates/collab-core", features = ["native"] }
+designcraft-doc = { workspace = true }
+designcraft-format = { workspace = true }
+craft-atomic = { workspace = true }
+base64 = "0.22"
+serde = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
