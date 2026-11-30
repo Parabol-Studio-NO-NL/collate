@@ -3450,10 +3450,10 @@ fn start_screen_offers_document_actions_and_joins_from_the_keyboard() {
     assert!(h.get_by_label("Open").is_focused());
     h.key_press(egui::Key::Tab);
     h.run();
-    assert!(h.query_by_label("Join and receive document").is_none());
+    assert!(h.query_by_label("Join room").is_none());
     h.key_press(egui::Key::Enter);
     h.run();
-    assert!(h.query_by_label("Join and receive document").is_some());
+    assert!(h.query_by_label("Join room").is_some());
 }
 
 /// File › Open Recent: the files first (`app.openRecent {index}`), then Clear Recent Files.

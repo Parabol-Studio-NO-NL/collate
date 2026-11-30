@@ -16,6 +16,17 @@ pub const UI_COMMANDS: &[(&str, &str, Option<&str>, &str)] = &[
     ("app.openDialog", "Open…", Some("Cmd+O"), "{path?} — without a path, choose the file in a dialog"),
     #[cfg(not(target_arch = "wasm32"))]
     ("app.shareDocument", "Share", None, "{} opens the document collaboration window"),
+    #[cfg(not(target_arch = "wasm32"))]
+    (
+        "app.sharePeople",
+        "People in the Room",
+        None,
+        "{} — who is in the shared room: {sharing, online, people: [{name, you, host, server, page?, following}]}",
+    ),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.shareGoTo", "Go to Person", None, "{name} — scroll to where that person in the shared room is working"),
+    #[cfg(not(target_arch = "wasm32"))]
+    ("app.shareFollow", "Follow Person", None, "{name?} — keep that person's pointer in view; without a name, stop following"),
     ("app.openRecent", "Open Recent File", None, "{index} — file.openRecent, with an alert when the file can't be opened"),
     (
         "app.placeDialog",

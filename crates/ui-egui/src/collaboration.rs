@@ -7,6 +7,7 @@ mod history;
 mod join;
 mod linked_copy;
 mod oversized;
+mod people;
 mod presence;
 mod replay;
 mod seed;
@@ -176,6 +177,10 @@ struct Room {
     host: Option<ActorId>,
     peers: BTreeMap<ActorId, Peer>,
     presence: BTreeMap<ActorId, Presence>,
+    /// Where each remote pointer is drawn, easing towards where it was last reported.
+    pointers: BTreeMap<ActorId, presence::Pointer>,
+    following: Option<people::Follow>,
+    arrival: Option<people::Arrival>,
     invitation: Option<String>,
     next_sequence: u64,
     revision: u64,
@@ -237,6 +242,12 @@ pub(crate) struct Collaboration {
     reply_to: Option<designcraft_collab::SharedId>,
     comment_needs_text_selection: bool,
     confirm_discard: bool,
+    /// The host asked to stop while other people are in the room.
+    confirm_stop: bool,
+    /// When the invitation was last copied, to say so for a moment.
+    copied: Option<Instant>,
+    /// Whether the saved display name has been offered this session.
+    name_restored: bool,
 }
 
 impl DesignApp {
@@ -420,6 +431,8 @@ impl DesignApp {
         room.online = false;
         room.peers.clear();
         room.presence.clear();
+        room.pointers.clear();
+        room.following = None;
         if !room.story_queue_blocked {
             room.error = None;
         }
@@ -475,9 +488,7 @@ impl DesignApp {
         let st = self.session.active().ok_or("Open the saved document before connecting.")?;
         // Reimporting IDML can assign different IDs to the objects in a room's journal.
         if st.path.as_deref().and_then(|path| Path::new(path).extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("idml")) {
-            return Err(
-                "Save this document as a .designcraft file before sharing it. To receive the host’s copy, choose Join and receive document.".into()
-            );
+            return Err("Save this document as a .designcraft file before sharing it. To receive the host’s copy, choose Join room.".into());
         }
         if st.interaction.is_some() || st.preview_stash.is_some() {
             return Err("Finish the current document edit before connecting.".into());
@@ -601,6 +612,9 @@ impl Room {
             host: None,
             peers: BTreeMap::new(),
             presence: BTreeMap::new(),
+            pointers: BTreeMap::new(),
+            following: None,
+            arrival: None,
             invitation: None,
             next_sequence: 1,
             revision: 0,
@@ -642,6 +656,11 @@ impl Room {
         {
             self.error = Some(error);
         }
+    }
+
+    /// Past its own arrival: the host always, a guest once it has caught up with the room.
+    fn is_settled(&self) -> bool {
+        matches!(self.mode, Mode::Host { .. } | Mode::Guest { ready: true, .. })
     }
 
     fn can_edit(&self) -> bool {
@@ -777,11 +796,20 @@ impl Room {
             Event::Invitation(code) if !self.fatal => self.invitation = Some(self.protocol.decorate_invitation(code)),
             Event::Invitation(_) => {}
             Event::PeerJoined(peer) => {
+                // A guest hears the people already in the room before it has caught up.
+                if self.is_settled() && !self.peers.contains_key(&peer.actor) {
+                    self.arrival = Some(people::Arrival::new(peer.name.clone(), true));
+                }
                 self.peers.insert(peer.actor, peer);
             }
             Event::PeerLeft(actor) => {
-                self.peers.remove(&actor);
+                if let Some(peer) = self.peers.remove(&actor)
+                    && self.is_settled()
+                {
+                    self.arrival = Some(people::Arrival::new(peer.name, false));
+                }
                 self.presence.remove(&actor);
+                self.pointers.remove(&actor);
                 self.seed_delivery.stop(actor);
                 self.receiving_blobs.remove(&actor);
                 self.receiving_edits.remove(&actor);
@@ -807,6 +835,8 @@ impl Room {
         self.online = false;
         self.peers.clear();
         self.presence.clear();
+        self.pointers.clear();
+        self.following = None;
         self.receiving_edits.clear();
         self.receiving_blobs.clear();
         self.originals.disconnect();

@@ -552,7 +552,7 @@ fn remote_canvas_presence_moves_and_clears_without_editing_the_document() {
     let first = slot.to_canvas(Point::new(315.0, 260.0));
     let second = slot.to_canvas(Point::new(410.0, 335.0));
     assert_ne!(host_screen.to_screen(first), guest_screen.to_screen(first));
-    let actor_color = super::presence::color(room(&host).local.as_ref().unwrap().actor);
+    let actor_color = room(&guest).color(room(&host).local.as_ref().unwrap().actor);
     let wait_for_paint = |host: &mut DesignApp, guest: &mut DesignApp, event: Event, expected: Option<Pos2>, selected| {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut event = Some(event);
@@ -1668,6 +1668,7 @@ mod font_notice;
 mod linked_copy;
 #[cfg(feature = "automerge-rooms")]
 mod optimistic;
+mod people;
 mod seed_artwork;
 #[cfg(feature = "automerge-rooms")]
 mod shared_artwork;

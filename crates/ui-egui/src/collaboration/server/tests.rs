@@ -68,6 +68,9 @@ fn unattended_room_keeps_confirmed_artwork_and_its_invitation_after_restart() {
     let invite = fs::read_to_string(root.join("invitation.txt")).unwrap();
     let mut guest = join(&invite);
     settle(&mut server, &mut guest, 0);
+    // The server hosts the room. It is listed as that, not offered as a person to go to.
+    let hosted = guest.collaboration.room.as_ref().unwrap();
+    assert!(!hosted.peers.is_empty() && hosted.others().next().is_none());
     guest.open_picked("place", file.to_str().unwrap().into()).unwrap();
     settle(&mut server, &mut guest, 1);
     let old_doc = guest.session.doc().unwrap().doc.clone();
