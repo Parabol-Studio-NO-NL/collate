@@ -224,6 +224,21 @@ impl Server {
         Ok(Self { session, room, files, published: None })
     }
 
+    /// The current way into the room, once the transport has an address to share.
+    pub fn invitation(&self) -> Option<&str> {
+        self.room.invitation.as_deref()
+    }
+
+    /// The display names of the people connected now.
+    pub fn people(&self) -> Vec<String> {
+        self.room.peers.values().map(|peer| peer.name.clone()).collect()
+    }
+
+    /// How many edits the room has confirmed.
+    pub fn revision(&self) -> u64 {
+        self.room.revision
+    }
+
     /// Process a bounded batch of events. No UI frame or GPU is required.
     pub fn poll(&mut self) -> Result<Duration, String> {
         self.room.poll(&mut self.session);

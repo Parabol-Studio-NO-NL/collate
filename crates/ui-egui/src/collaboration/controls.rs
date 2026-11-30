@@ -4,21 +4,24 @@ use designcraft_collab::{CommentAnchor, Operation, RoomProtocol, SharedId};
 use designcraft_collab_core::ActorId;
 use designcraft_doc::{AssetId, Document, StoryId, TextSel};
 use designcraft_engine::Session;
-use egui::{Button, Color32, Context, RichText, Stroke, TextEdit, Ui, Window};
+#[cfg(test)]
+use egui::Context;
+use egui::{Button, Color32, RichText, Stroke, TextEdit, Ui};
 use serde_json::json;
 use web_time::Instant;
 
-use super::{Collaboration, Mode, Room, history::HistoryAction, linked_copy, oversized, people};
+use super::{Collaboration, Mode, Room, history::HistoryAction, linked_copy, oversized, people, team};
 use crate::{DesignApp, app::file_dialogs::Bound, i18n::tr, theme::Tokens};
 
 /// How long "Invitation copied" stays up.
 const COPIED_SECONDS: f32 = 2.5;
 /// A badge in the top bar, and the smallest target a pointer can be asked to hit.
 const BADGE: f32 = 24.0;
-/// Room for a name in the list of people; a longer one is cut short with an ellipsis.
-const NAME_WIDTH: f32 = 132.0;
-/// The window opens under the Share button, as wide as its longest row.
-const WINDOW_WIDTH: f32 = 320.0;
+/// Room for a name in a list of people, leaving space for a badge and two buttons. A longer
+/// name is cut short with an ellipsis.
+pub(super) fn name_width(ui: &Ui) -> f32 {
+    (ui.available_width() - 150.0).clamp(84.0, 180.0)
+}
 
 enum Action {
     Connect(bool),
@@ -36,6 +39,7 @@ enum Action {
     SelectCommentText(StoryId, Range<usize>),
     ShowImage(AssetId),
     Person(PersonAction),
+    Team(team::TeamAction),
 }
 
 #[derive(Clone, Copy)]
@@ -45,28 +49,28 @@ enum PersonAction {
 }
 
 impl DesignApp {
+    /// The Share panel on its own, for tests that drive it without the rest of the interface.
+    #[cfg(test)]
     pub(crate) fn show_collaboration(&mut self, ctx: &Context) {
-        let language = &self.ui.language;
+        egui::Window::new("Share")
+            .id(egui::Id::unique("share-document"))
+            .collapsible(false)
+            .default_width(320.0)
+            .show(ctx, |ui| self.share_panel(ui));
+    }
+
+    /// The Share panel: the team, the room, the people in it and their comments.
+    pub(crate) fn share_panel(&mut self, ui: &mut Ui) {
+        let language = &self.ui.language.clone();
         let current_page = crate::canvas::current_page(self).unwrap_or(0);
         let history = [self.shared_history_enabled("edit.undo"), self.shared_history_enabled("edit.redo")].map(|flag| flag.unwrap_or(false));
+        let needs_address = self.hub_address().trim().is_empty();
         let c = &mut self.collaboration;
-        let mut open = c.open;
-        if !open {
-            return;
-        }
         // The name people saw last time, once, so clearing the field stays cleared.
         if !std::mem::replace(&mut c.name_restored, true) && c.name.is_empty() {
             c.name = self.ui.share_name.clone();
         }
-        let mut action = None;
-        Window::new(tr(language, "Share Document"))
-            .id(egui::Id::unique("share-document"))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(WINDOW_WIDTH)
-            .default_pos(ctx.content_rect().right_top() + egui::vec2(-WINDOW_WIDTH - 28.0, 44.0))
-            .show(ctx, |ui| action = show(c, &self.session, language, ui, current_page, history));
-        c.open = open;
+        let action = show(c, &self.session, language, ui, current_page, history, needs_address);
         if (c.room.is_some() || c.joining.is_some()) && !c.name.trim().is_empty() && self.ui.share_name != c.name.trim() {
             self.ui.share_name = c.name.trim().to_owned();
         }
@@ -118,22 +122,10 @@ impl DesignApp {
             }
             Some(Action::ClearArtworkFolder) => self.collaboration.artwork_folder = None,
             Some(Action::Disconnect) => {
-                if let Some(room) = self.collaboration.room.as_mut()
-                    && let Err(error) = room.clear_pending(&mut self.session)
-                {
-                    room.stop_with_error(&error);
-                    return;
-                }
-                self.collaboration.room = None;
-                self.collaboration.comment.clear();
-                self.collaboration.reply_to = None;
-                self.collaboration.comment_needs_text_selection = false;
-                self.collaboration.confirm_discard = false;
-                self.collaboration.confirm_stop = false;
-                self.collaboration.copied = None;
-                self.session.defer_document_edits(None);
+                let _ = self.leave_room();
             }
             Some(Action::Person(action)) => self.person_action(action),
+            Some(Action::Team(action)) => self.team_action(action),
             Some(Action::History(action)) => {
                 let command = if action == HistoryAction::Undo { "edit.undo" } else { "edit.redo" };
                 if let Some(Err(error)) = self.shared_history_command(command)
@@ -186,17 +178,37 @@ impl DesignApp {
         }
     }
 
+    /// Leave the room, dropping any edit it has not confirmed. The document stays open.
+    pub(super) fn leave_room(&mut self) -> Result<(), String> {
+        if let Some(room) = self.collaboration.room.as_mut()
+            && let Err(error) = room.clear_pending(&mut self.session)
+        {
+            room.stop_with_error(&error);
+            return Err(error);
+        }
+        self.collaboration.room = None;
+        self.collaboration.comment.clear();
+        self.collaboration.reply_to = None;
+        self.collaboration.comment_needs_text_selection = false;
+        self.collaboration.confirm_discard = false;
+        self.collaboration.confirm_stop = false;
+        self.collaboration.copied = None;
+        self.session.defer_document_edits(None);
+        Ok(())
+    }
+
     pub(crate) fn collaboration_button(&mut self, ui: &mut Ui) {
         let lang = self.ui.language.clone();
-        let label = match &self.collaboration.room {
-            None => "Share",
-            Some(room) if room.fatal => "Not connected",
-            Some(room) if room.online => "Sharing",
-            Some(room) if room.has_joined => "Reconnecting…",
-            Some(_) => "Connecting…",
+        // Filled while the document is not shared or is live; outlined while it is not reachable.
+        let (label, filled) = match &self.collaboration.room {
+            None => ("Share", true),
+            Some(room) if room.fatal => ("Not connected", false),
+            Some(room) if room.online => ("Sharing", true),
+            Some(room) if room.has_joined => ("Reconnecting…", false),
+            Some(_) => ("Connecting…", false),
         };
-        let button = Button::new(crate::rtl::widget(ui, tr(&lang, label))).min_size(egui::vec2(0.0, 24.0));
-        if ui.add(button).clicked() {
+        let live = self.collaboration.room.as_ref().is_some_and(|room| room.online && !room.fatal);
+        if share_pill(ui, tr(&lang, label), filled, live).clicked() {
             let _ = self.run("app.shareDocument", serde_json::Value::Null);
         }
         // The other people in the room, beside the button that opened it.
@@ -233,8 +245,56 @@ impl DesignApp {
     }
 }
 
+/// Text that reads on `fill`: white on a dark accent, black on a light one.
+pub(super) fn text_on(fill: Color32) -> Color32 {
+    let [r, g, b, _] = fill.to_normalized_gamma_f32();
+    if 0.299 * r + 0.587 * g + 0.114 * b > 0.6 { Color32::BLACK } else { Color32::WHITE }
+}
+
+/// The app bar's Share button: a pill with the two-people icon. `live` adds a dot for a room that
+/// is connected.
+fn share_pill(ui: &mut Ui, label: &str, filled: bool, live: bool) -> egui::Response {
+    let t = Tokens::get(ui.ctx());
+    let font = crate::theme::semibold(12.5);
+    let ink = if filled { text_on(t.accent_strong) } else { t.text_strong };
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, ink);
+    let (icon, gap, pad, height) = (14.0, 6.0, 12.0, 24.0);
+    let dot = if live { 6.0 + gap } else { 0.0 };
+    let width = pad + icon + gap + galley.size().x + dot + pad;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    let radius = height / 2.0;
+    if filled {
+        let fill = if response.is_pointer_button_down_on() {
+            t.accent_strong.gamma_multiply(0.85)
+        } else if response.hovered() {
+            t.accent
+        } else {
+            t.accent_strong
+        };
+        painter.rect_filled(rect, radius, fill);
+    } else {
+        painter.rect(rect, radius, if response.hovered() { t.hover } else { t.button }, Stroke::new(1.0, t.accent_strong), egui::StrokeKind::Inside);
+    }
+    if response.has_focus() {
+        painter.rect_stroke(rect.expand(2.0), radius + 2.0, Stroke::new(1.5, t.accent), egui::StrokeKind::Outside);
+    }
+    let mut x = rect.min.x + pad;
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(x + icon / 2.0, rect.center().y), egui::vec2(icon, icon));
+    crate::icons::paint(painter, icon_rect, "panel-share", ink);
+    x += icon + gap;
+    crate::rtl::paint(painter, egui::pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, label, crate::theme::semibold(12.5), ink);
+    if live {
+        x += galley.size().x + gap;
+        painter.circle_filled(egui::pos2(x + 3.0, rect.center().y), 3.0, ink);
+    }
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+}
+
 /// A person's initials on their colour. `ring` marks the person the view follows.
-fn badge(ui: &mut Ui, name: &str, color: Color32, size: f32, ring: bool, sense: egui::Sense) -> egui::Response {
+pub(super) fn badge(ui: &mut Ui, name: &str, color: Color32, size: f32, ring: bool, sense: egui::Sense) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(size, size), sense);
     let t = Tokens::get(ui.ctx());
     let radius = size / 2.0 - 2.0;
@@ -280,7 +340,15 @@ fn person_buttons(ui: &mut Ui, lang: &str, actor: ActorId, name: &str, located: 
     action
 }
 
-fn show(c: &mut Collaboration, session: &Session, lang: &str, ui: &mut Ui, current_page: usize, history: [bool; 2]) -> Option<Action> {
+fn show(
+    c: &mut Collaboration,
+    session: &Session,
+    lang: &str,
+    ui: &mut Ui,
+    current_page: usize,
+    history: [bool; 2],
+    needs_address: bool,
+) -> Option<Action> {
     if c.linked_copy.is_some() {
         let message = ui.label(tr(lang, "Preparing the shared copy…"));
         ui.ctx().accesskit_node_builder(message.id, |node| node.set_live(egui::accesskit::Live::Polite));
@@ -294,10 +362,18 @@ fn show(c: &mut Collaboration, session: &Session, lang: &str, ui: &mut Ui, curre
         }
         return ui.button(tr(lang, "Cancel")).clicked().then_some(Action::CancelDownload);
     }
-    if c.room.is_none() {
-        return show_start(c, session, lang, ui);
+    if c.room.is_some() {
+        return show_room(c, session, lang, ui, current_page, history);
     }
-    show_room(c, session, lang, ui, current_page, history)
+    let context = team::PanelContext { needs_address, can_publish: session.active().is_some(), in_room: false };
+    let team = team::show(c, lang, ui, context).map(Action::Team);
+    ui.add_space(6.0);
+    // Without a hub, an invitation is the way to share. With a team it is the exception.
+    let invitation = egui::CollapsingHeader::new(tr(lang, "Share with an invitation instead"))
+        .id_salt("share-by-invitation")
+        .default_open(!c.team.signed_in())
+        .show(ui, |ui| show_start(c, session, lang, ui));
+    team.or(invitation.body_returned.flatten())
 }
 
 /// Before a room: share the open document, or join someone else's.
@@ -424,8 +500,14 @@ fn show_room(c: &mut Collaboration, session: &Session, lang: &str, ui: &mut Ui, 
     let doc = session.active().filter(|st| st.uid == room.doc_uid).map(|st| &st.doc);
     ui.add_space(8.0);
     ui.strong(tr(lang, "People"));
+    let team_document = c.team.opened.is_some();
+    let name_width = name_width(ui);
     egui::Grid::new("share-people").num_columns(3).spacing(egui::vec2(8.0, 6.0)).show(ui, |ui| {
         for (peer, you) in room.local.iter().map(|peer| (peer, true)).chain(room.peers.values().map(|peer| (peer, false))) {
+            // A team's hub is where the document lives, not someone in it.
+            if team_document && room.is_server(peer.actor) {
+                continue;
+            }
             let following = room.is_following(peer.actor);
             badge(ui, &peer.name, room.color(peer.actor), 22.0, following, egui::Sense::hover());
             let page = doc.and_then(|doc| room.page_of(peer.actor, doc)).map(|page| session.page_label(page));
@@ -439,7 +521,7 @@ fn show_room(c: &mut Collaboration, session: &Session, lang: &str, ui: &mut Ui, 
                 host.into_iter().chain(Some(place(lang, page.as_deref()))).collect::<Vec<_>>().join(" · ")
             };
             ui.vertical(|ui| {
-                ui.set_width(NAME_WIDTH);
+                ui.set_width(name_width);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.add(egui::Label::new(&peer.name).truncate());
                 ui.add(egui::Label::new(RichText::new(detail).small().color(t.text_dim)).truncate());
@@ -452,9 +534,16 @@ fn show_room(c: &mut Collaboration, session: &Session, lang: &str, ui: &mut Ui, 
             ui.end_row();
         }
     });
-    if room.others().next().is_none() && room.online && !room.fatal {
-        let waiting =
-            if room.invitation.is_some() { "Nobody else is here yet. Send the invitation to bring people in." } else { "Nobody else is here yet." };
+    let nobody_else = room.others().next().is_none() && room.online && !room.fatal;
+    let has_invitation = room.invitation.is_some();
+    if c.team.opened.is_some() {
+        ui.add_space(8.0);
+        let context = team::PanelContext { needs_address: false, can_publish: false, in_room: true };
+        action = team::show(c, lang, ui, context).map(Action::Team).or(action);
+    }
+    let room = c.room.as_mut()?;
+    if nobody_else && c.team.opened.is_none() {
+        let waiting = if has_invitation { "Nobody else is here yet. Send the invitation to bring people in." } else { "Nobody else is here yet." };
         ui.label(RichText::new(tr(lang, waiting)).small().color(t.text_dim));
     }
 
@@ -466,8 +555,9 @@ fn show_room(c: &mut Collaboration, session: &Session, lang: &str, ui: &mut Ui, 
         }
     }
     if let Some(st) = session.active().filter(|st| st.uid == room.doc_uid) {
+        // A team document lives on the hub, so there is nothing local to recover.
         #[cfg(target_os = "macos")]
-        if st.path.is_none() {
+        if st.path.is_none() && c.team.opened.is_none() {
             ui.label(tr(lang, "Save a local copy to enable room recovery."));
         }
         ui.horizontal(|ui| {
@@ -642,9 +732,14 @@ fn room_button<'a>(lang: &str, label: &'a str) -> Button<'a> {
 }
 
 /// The one action a section is for.
-fn primary_button<'a>(ui: &Ui, lang: &str, label: &'a str) -> Button<'a> {
+pub(super) fn primary_button<'a>(ui: &Ui, lang: &str, label: &'a str) -> Button<'a> {
+    primary_button_text(ui, tr(lang, label).to_owned())
+}
+
+/// A primary action whose label carries a name.
+pub(super) fn primary_button_text<'a>(ui: &Ui, label: String) -> Button<'a> {
     let t = Tokens::get(ui.ctx());
-    Button::new(RichText::new(tr(lang, label)).color(Color32::WHITE)).fill(t.accent_strong).min_size(egui::vec2(0.0, 24.0))
+    Button::new(RichText::new(label).color(text_on(t.accent_strong))).fill(t.accent_strong).min_size(egui::vec2(0.0, 24.0))
 }
 
 fn artwork_progress(ui: &mut Ui, lang: &str, progress: super::attachments::ArtworkProgress) {
@@ -718,6 +813,7 @@ fn comments(c: &mut Collaboration, st: &designcraft_engine::DocState, lang: &str
     ui.add_enabled(
         enabled,
         TextEdit::multiline(&mut c.comment)
+            .desired_width(f32::INFINITY)
             .desired_rows(2)
             .char_limit(1000)
             .hint_text(tr(lang, if c.reply_to.is_some() { "Write a reply" } else { "Write a comment" })),

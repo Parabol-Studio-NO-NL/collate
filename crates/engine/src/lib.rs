@@ -719,7 +719,7 @@ impl Session {
         let before = self.active().map(|d| (d.uid, d.doc.clone(), d.selection.clone()));
         let deferred_state = self
             .active()
-            .filter(|st| self.is_deferring() && deferred_edits::is_deferred_edit_command(id) && st.interaction.is_none() && !self.in_undo_step)
+            .filter(|st| self.is_deferring() && deferred_edits::defers(spec) && st.interaction.is_none() && !self.in_undo_step)
             .map(|st| (st.revision, st.active_layer));
         // What an undoable command runs is part of its undo step.
         let nested = self.in_undo_step;
@@ -770,7 +770,7 @@ impl Session {
         }
         self.keep_guide_selection_valid(before.as_ref(), id);
         self.record_undo_step(spec, before, nested);
-        if spec.journal && !(self.is_deferring() && deferred_edits::is_deferred_edit_command(id)) {
+        if spec.journal && !(self.is_deferring() && deferred_edits::defers(spec)) {
             self.journal.push((id.to_string(), params.clone()));
         }
         self.discard_stale_find_scope();

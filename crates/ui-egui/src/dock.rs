@@ -12,6 +12,8 @@ pub const DOCK_TABS: &[(&str, &str, &str)] =
 
 /// (id, label, icon) of the other dock panels, which start in the iconic column.
 pub const ICON_PANELS: &[(&str, &str, &str)] = &[
+    #[cfg(not(target_arch = "wasm32"))]
+    ("share", "Share & Comments", "panel-share"),
     ("stroke", "Stroke", "panel-stroke"),
     ("swatches", "Swatches", "panel-swatches"),
     ("color", "Color", "panel-color"),
@@ -100,6 +102,8 @@ pub fn panel_body(app: &mut DesignApp, ui: &mut egui::Ui, id: &str) {
         "pathfinder" => panels::properties::pathfinder_panel(app, ui),
         "flexLayout" => panels::properties::flex_panel(app, ui),
         "modularGrid" => crate::modular_grid::panel(app, ui),
+        #[cfg(not(target_arch = "wasm32"))]
+        "share" => app.share_panel(ui),
         "color" => panels::swatches::color_panel(app, ui),
         "gradient" => panels::swatches::gradient_panel(app, ui),
         "effects" => panels::properties::effects_panel(app, ui),

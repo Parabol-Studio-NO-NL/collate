@@ -1077,6 +1077,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "collate-hub"
+version = "0.21.1"
+dependencies = [
+ "base64 0.22.1",
+ "craft-atomic",
+ "designcraft-collab-core",
+ "designcraft-doc",
+ "designcraft-format",
+ "designcraft-ui-egui",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+]
+
+[[package]]
 name = "collate-room-server"
 version = "0.21.1"
 dependencies = [

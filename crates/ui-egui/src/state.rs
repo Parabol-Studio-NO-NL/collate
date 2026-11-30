@@ -199,6 +199,8 @@ pub struct UiState {
     pub brightness: theme::Brightness,
     /// The display name last used in a shared room, offered again in the Share window.
     pub share_name: String,
+    /// The address of the team's hub, from the last sign-in.
+    pub hub_address: String,
     pub screen_mode: ScreenMode,
     /// The screen mode leaving Presentation returns to: the one it was entered from.
     pub presentation_return: ScreenMode,
@@ -431,6 +433,7 @@ impl Default for UiState {
         UiState {
             brightness: theme::Brightness::MediumDark,
             share_name: String::new(),
+            hub_address: String::new(),
             screen_mode: ScreenMode::Normal,
             presentation_return: ScreenMode::Normal,
             presentation_view: None,

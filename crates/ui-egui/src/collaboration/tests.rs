@@ -860,7 +860,9 @@ fn three_peers_converge_after_delayed_reordered_and_duplicate_packets() {
     let moved = history[0].0.clone();
     let typed = history[2].0.clone();
     deliver_room_packet(&host, &mut reviewer, Message::Commit(typed.clone()));
-    assert_eq!(document(&reviewer), &seed);
+    // The reviewer keeps showing its own fill, over the confirmed seed.
+    let confirmed = room(&reviewer).story_draft.as_ref().map_or_else(|| document(&reviewer).clone(), |draft| (*draft.confirmed).clone());
+    assert_eq!(&confirmed, &seed);
     assert_eq!(room(&reviewer).revision, 0);
     assert!(!room(&reviewer).pending.is_empty());
     assert!(matches!(room(&reviewer).mode, Mode::Guest { ready: false, hello_sent: false }));
@@ -1663,6 +1665,8 @@ mod automerge_comments;
 mod automerge_undo;
 mod book;
 mod embedded_link;
+#[cfg(feature = "automerge-rooms")]
+mod every_edit;
 mod font_notice;
 #[cfg(feature = "automerge-rooms")]
 mod linked_copy;

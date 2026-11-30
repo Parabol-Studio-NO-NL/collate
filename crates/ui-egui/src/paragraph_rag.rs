@@ -184,7 +184,7 @@ struct ParagraphFields<'a> {
 }
 
 impl ParagraphFields<'_> {
-    fn show(&self, lang: &str, ui: &mut egui::Ui, d: &mut Dialog, shared: bool) -> Option<String> {
+    fn show(&self, lang: &str, ui: &mut egui::Ui, d: &mut Dialog) -> Option<String> {
         let language = ui
             .push_id(self.input_scope, |ui| {
                 show(lang, ui, d, self.prefix, self.para, self.units);
@@ -194,10 +194,7 @@ impl ParagraphFields<'_> {
                 language
             })
             .inner;
-        advanced_fields(lang, ui, d, self, shared);
-        if shared {
-            rtl::label(ui, tr(lang, "Use a paragraph style for fitting limits and advanced hyphenation in a shared document."));
-        }
+        advanced_fields(lang, ui, d, self);
         language
     }
 }
@@ -205,15 +202,15 @@ impl ParagraphFields<'_> {
 pub(crate) fn style_fields(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, para: &Value, chars: &Value, units: Unit) {
     let current = value(d, "c.", chars, "language").as_str().map(str::to_owned);
     let fields = ParagraphFields { prefix: "p.", para, units, language: current.as_deref(), input_scope: 0 };
-    if let Some(language) = fields.show(lang, ui, d, false) {
+    if let Some(language) = fields.show(lang, ui, d) {
         edit(d, "c.", chars, "language", json!(language));
     }
 }
 
-fn advanced_fields(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, fields: &ParagraphFields<'_>, shared: bool) {
+fn advanced_fields(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, fields: &ParagraphFields<'_>) {
     let ParagraphFields { prefix, para: current, units, input_scope, .. } = *fields;
     egui::CollapsingHeader::new(rtl::widget(ui, tr(lang, "Hyphenation settings"))).id_salt(("ragHyph", prefix)).show_unindented(ui, |ui| {
-        ui.add_enabled_ui(!shared && value(d, prefix, current, "hyphenate").as_bool() != Some(false), |ui| {
+        ui.add_enabled_ui(value(d, prefix, current, "hyphenate").as_bool() != Some(false), |ui| {
             ui.push_id(input_scope, |ui| hyphenation_limits(lang, ui, d, prefix, current, units));
         });
     });
@@ -221,7 +218,7 @@ fn advanced_fields(lang: &str, ui: &mut egui::Ui, d: &mut Dialog, fields: &Parag
         return;
     }
     egui::CollapsingHeader::new(rtl::widget(ui, tr(lang, "Fitting limits"))).id_salt(("ragFitting", prefix)).show_unindented(ui, |ui| {
-        ui.add_enabled_ui(!shared, |ui| ui.push_id(input_scope, |ui| fitting_limits(lang, ui, d, prefix, current)));
+        ui.push_id(input_scope, |ui| fitting_limits(lang, ui, d, prefix, current));
     });
 }
 

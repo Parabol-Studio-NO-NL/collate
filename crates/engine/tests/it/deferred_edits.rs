@@ -123,15 +123,21 @@ fn only_the_final_drag_preview_leaves_the_engine_as_a_proposal() {
 }
 
 #[test]
-fn a_shared_document_rejects_unsupported_changes_then_restores_standalone_history() {
+fn a_shared_document_defers_every_edit_but_refuses_local_history_then_restores_it() {
     let mut session = open_document();
     session.execute("frame.create", &json!({"rect": [20, 40, 100, 160], "content": "text", "text": "Shared story"})).unwrap();
     let original = session.doc().unwrap().clone();
     enable_deferred_edits(&mut session);
 
-    for (command, args) in
-        [("type.changeCase", json!({"case": "upper"})), ("file.revert", json!({})), ("edit.undo", json!({})), ("edit.redo", json!({}))]
-    {
+    // An edit with no dedicated shared operation still goes to the room, leaving the document as confirmed.
+    session.execute("swatch.new", &json!({})).unwrap();
+    assert_eq!(session.doc().unwrap().doc, original.doc);
+    let proposal = session.take_deferred_edit().unwrap();
+    assert_ne!(proposal.after, original.doc);
+    enable_deferred_edits(&mut session);
+
+    // Local history would undo other people's work, so it stays with the room.
+    for (command, args) in [("file.revert", json!({})), ("edit.undo", json!({})), ("edit.redo", json!({}))] {
         assert!(matches!(session.execute(command, &args), Err(EngineError::Other(_))), "{command}");
         assert_eq!(session.doc().unwrap().doc, original.doc);
         assert!(!session.has_deferred_edit());

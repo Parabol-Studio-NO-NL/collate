@@ -201,6 +201,7 @@ mod tests {
             before_selection: Selection::default(),
             before_layer: layer,
             after_selection: Selection::default(),
+            after_layer: layer,
         };
         let reduced = reduce_new_images(&mut edit).unwrap();
         assert_eq!(reduced.len(), 1);

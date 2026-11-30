@@ -51,6 +51,12 @@ fn assign(roster: impl IntoIterator<Item = ActorId>) -> BTreeMap<ActorId, usize>
     colors
 }
 
+/// A colour for someone known only by a name or address, such as a team member who is not in the room.
+pub(super) fn color_for(text: &str) -> Color32 {
+    let sum = text.bytes().fold(0_usize, |sum, byte| sum.wrapping_mul(31).wrapping_add(usize::from(byte)));
+    COLORS[sum % COLORS.len()]
+}
+
 /// Up to two letters for a person's badge: the first of their first and last words.
 pub(super) fn initials(name: &str) -> String {
     let letter = |word: &str| word.chars().find(|c| c.is_alphanumeric());

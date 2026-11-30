@@ -238,7 +238,8 @@ fn validate_story_outbox(protocol: RoomProtocol, confirmed_revision: u64, pendin
     for proposal in pending {
         // A pure story proposal cannot contain an artwork operation or an undo request.
         proposal.validate_story_transaction_for_protocol(protocol)?;
-        if proposal.base > confirmed_revision || proposal.story_transaction.as_ref().is_none_or(|transaction| transaction.changes.is_empty()) {
+        let empty_story = proposal.story_transaction.as_ref().is_some_and(|transaction| transaction.changes.is_empty());
+        if proposal.base > confirmed_revision || !proposal.is_draft() || empty_story {
             return Err("The queued story recovery record is invalid.".into());
         }
     }

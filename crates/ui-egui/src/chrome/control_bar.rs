@@ -155,10 +155,10 @@ const SIZES: &[f64] = &[6.0, 8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 18.0, 24.0, 30.0,
 /// The Control panel's tracking values (1/1000 em).
 const TRACKING: &[f64] = &[-100.0, -75.0, -50.0, -25.0, -10.0, -5.0, 0.0, 5.0, 10.0, 25.0, 50.0, 75.0, 100.0, 200.0];
 
+/// Which half of the text Control panel shows: A for the character controls, ¶ for the paragraph ones.
 #[derive(Clone, Copy, Default, PartialEq)]
 enum TextControls {
     #[default]
-    All,
     Character,
     Paragraph,
 }
@@ -205,8 +205,7 @@ fn text_toggle(ui: &mut egui::Ui, text: &str, strike: bool, on: bool, tip: &str)
     resp.on_hover_text(tip).clicked()
 }
 
-/// The text Control panel starts with typeface, alignment and paragraph spacing. Focused views
-/// keep the complete Character or Paragraph controls close at hand in smaller windows.
+/// The text Control panel: A shows the typeface and character controls, ¶ the paragraph controls.
 fn control_text(app: &mut DesignApp, ui: &mut egui::Ui) {
     let lang = app.ui.language.clone();
     let tr = |s: &str| crate::i18n::tr(&lang, s).to_string();
@@ -217,38 +216,27 @@ fn control_text(app: &mut DesignApp, ui: &mut egui::Ui) {
     let mut mode = ui.data(|d| d.get_temp::<TextControls>(mode_id)).unwrap_or_default();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing = vec2(3.0, 3.0);
-        if text_mode_button(ui, &tr("All"), &tr("All Text Controls"), 51.0, mode == TextControls::All) {
-            mode = TextControls::All;
-        }
-        ui.horizontal(|ui| {
-            for (choice, text, tip) in
-                [(TextControls::Character, "A", "Character Formatting Controls"), (TextControls::Paragraph, "¶", "Paragraph Formatting Controls")]
-            {
-                if text_mode_button(ui, text, &tr(tip), 24.0, mode == choice) {
-                    mode = choice;
-                }
+        for (choice, text, tip) in
+            [(TextControls::Character, "A", "Character Formatting Controls"), (TextControls::Paragraph, "¶", "Paragraph Formatting Controls")]
+        {
+            if text_mode_button(ui, text, &tr(tip), 24.0, mode == choice) {
+                mode = choice;
             }
-        });
+        }
     });
     ui.data_mut(|d| d.insert_temp(mode_id, mode));
     vsep(ui);
-    let show_character = mode != TextControls::Paragraph;
-    let show_paragraph = mode != TextControls::Character;
-    if show_character {
-        control_typeface(app, ui, &chars, &para, &tr);
-        vsep(ui);
-    }
-    if show_paragraph {
-        control_paragraph_layout(app, ui, &para, &tr);
-    }
-    if show_character {
-        control_character(app, ui, &attrs, &chars, &tr);
-    }
-    if show_paragraph {
-        if show_character {
+    match mode {
+        TextControls::Character => {
+            control_typeface(app, ui, &chars, &para, &tr);
             vsep(ui);
+            control_character(app, ui, &attrs, &chars, &tr);
         }
-        control_paragraph(app, ui, &attrs, &para, &tr);
+        TextControls::Paragraph => {
+            control_paragraph_layout(app, ui, &para, &tr);
+            vsep(ui);
+            control_paragraph(app, ui, &attrs, &para, &tr);
+        }
     }
 }
 

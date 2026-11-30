@@ -24,3 +24,4 @@ Croatian hyphenation remains deferred. The pattern file offers LPPL or an older 
 | `crates/ui-egui/src/updates_ui.rs` | Replace the built-in release source with an injected native updater action. | Generic injection point after review. |
 | `crates/ui-egui/src/theme.rs` | Use the bundled Inter face as a fallback for keyboard shortcut glyphs. | Generic macOS display fix. |
 | `apps/designcraft/`, `crates/ui-egui/src/about.rs`, `chrome/`, `menus/` | Collate identity, separate profiles, sparkle startup and removal of restricted upstream product marks. | Fork integration. |
+| `apps/collate-hub/`, `crates/collab-core/src/native/hub.rs`, `crates/ui-egui/src/collaboration/team.rs`, `dock.rs`, `chrome/start_screen.rs` | Experimental hub: email sign-in, teams, always-on team documents, and the Share panel in the dock. | Collate collaboration. |

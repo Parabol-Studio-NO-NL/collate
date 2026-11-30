@@ -50,12 +50,11 @@ pub(crate) fn panel(app: &mut DesignApp, ui: &mut egui::Ui) {
     };
     let Some(state) = app.session.active() else { return };
     let units = state.doc.settings.horizontal_units;
-    let shared = app.session.is_deferring();
     let attrs = &snapshot.attrs;
     let current = &attrs["para"];
     let mut edits = Dialog::new("ragPanel", Value::Null);
     let fields = ParagraphFields { prefix: "", para: current, units, language: attrs["paragraphLanguage"].as_str(), input_scope: snapshot.scope };
-    if let Some(language) = fields.show(&lang, ui, &mut edits, shared) {
+    if let Some(language) = fields.show(&lang, ui, &mut edits) {
         let _ = app.run("type.paragraphLanguage", json!({"language": language}));
     }
     if !edits.fields.is_empty() {
@@ -67,10 +66,10 @@ pub(crate) fn panel(app: &mut DesignApp, ui: &mut egui::Ui) {
         }
     }
     ui.separator();
-    ui.push_id(("ragPanelStyle", snapshot.scope), |ui| paragraph_style(app, ui, &lang, attrs, shared));
+    ui.push_id(("ragPanelStyle", snapshot.scope), |ui| paragraph_style(app, ui, &lang, attrs));
 }
 
-fn paragraph_style(app: &mut DesignApp, ui: &mut egui::Ui, lang: &str, attrs: &Value, shared: bool) {
+fn paragraph_style(app: &mut DesignApp, ui: &mut egui::Ui, lang: &str, attrs: &Value) {
     let Some(state) = app.session.active() else { return };
     let current = attrs["paragraphStyle"].as_str().filter(|_| attrs["paragraphStyleMixed"] != true);
     let shown = match current {
@@ -100,7 +99,7 @@ fn paragraph_style(app: &mut DesignApp, ui: &mut egui::Ui, lang: &str, attrs: &V
     if let Some(name) = crate::widgets::name_combo(combo, name).inner.flatten() {
         let _ = app.run("style.paragraph.apply", json!({"name": name}));
     }
-    if ui.add_enabled(!shared, egui::Button::new(rtl::widget(ui, tr(lang, "New Paragraph Style…")))).clicked() {
+    if ui.button(rtl::widget(ui, tr(lang, "New Paragraph Style…"))).clicked() {
         crate::dialogs::open_new_rag_style(app);
     }
 }

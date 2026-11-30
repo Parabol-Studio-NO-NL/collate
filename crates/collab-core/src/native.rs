@@ -1,4 +1,5 @@
 mod host;
+pub mod hub;
 mod wire;
 
 use iroh::{

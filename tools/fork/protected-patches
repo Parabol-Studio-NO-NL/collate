@@ -42,6 +42,7 @@ crates/ui-egui/src/dialogs/tests.rs	fn justification_dialog_edits_and_undoes_the
 crates/ui-egui/src/panels/properties/tests.rs	fn paragraph_panel_menu_opens_justification_and_rag_for_selected_text(
 
 # Room transport, editing, recovery and the Share button
+apps/collate-hub
 apps/collate-room-server
 packaging/room-server
 crates/ui-egui/src/chrome/status_bar.rs	shared_font_notice(
@@ -60,7 +61,10 @@ crates/engine/src/recovery.rs	s.has_encrypted_recovery(
 crates/engine/src/cmd/file/save.rs	s.has_encrypted_recovery(
 crates/ui-egui/src/app/files.rs	Session::read_shared_placement(
 crates/ui-egui/src/app/frame.rs	self.poll_collaboration(
-crates/ui-egui/src/app.rs	self.show_collaboration(
+crates/ui-egui/src/dock.rs	app.share_panel(
+crates/ui-egui/src/chrome/start_screen.rs	app.team_home(
+crates/ui-egui/src/state.rs	pub hub_address:
+crates/ui-egui/src/panel_docking.rs	&["share"],
 crates/ui-egui/src/app/quit.rs	self.collaboration_blocks_close()
 crates/ui-egui/src/canvas.rs	app.draw_collaboration_presence(
 crates/ui-egui/src/chrome/app_bar.rs	app.collaboration_button(

@@ -325,24 +325,25 @@ impl Session {
         let deferred = self.is_deferring();
         let st = self.doc_mut()?;
         let Some(it) = st.interaction.take() else { return Ok(()) };
+        if !Arc::ptr_eq(&it.doc, &st.doc) && crate::cmd::captions::has_live(&st.doc) {
+            // Previews skip the live caption refresh, so the committed change brings captions up
+            // to date here, in the same step, and auto-sizes the caption frames it changed. A
+            // shared document sends the edit with its captions already current.
+            let mut d = (*st.doc).clone();
+            if crate::cmd::captions::refresh_live(&mut d) {
+                let todo = crate::autosize::candidates(&d, Some(&st.doc));
+                crate::autosize::fit(&mut d, todo);
+                crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
+                st.doc = Arc::new(d);
+                st.bump_revision();
+            }
+        }
         if deferred {
             let active_layer = if it.doc.layer(st.active_layer).is_some() { st.active_layer } else { it.doc.working_layer() };
             self.transforms.2 = false;
             return self.defer_current_edit(it.doc, it.selection, it.revision, active_layer, true);
         }
         if !Arc::ptr_eq(&it.doc, &st.doc) {
-            // Previews skip the live caption refresh, so the committed change brings captions up
-            // to date here, in the same undo step, and auto-sizes the caption frames it changed.
-            if crate::cmd::captions::has_live(&st.doc) {
-                let mut d = (*st.doc).clone();
-                if crate::cmd::captions::refresh_live(&mut d) {
-                    let todo = crate::autosize::candidates(&d, Some(&st.doc));
-                    crate::autosize::fit(&mut d, todo);
-                    crate::cmd::captions::clamp_text_selection(&d, &mut st.selection);
-                    st.doc = Arc::new(d);
-                    st.bump_revision();
-                }
-            }
             record_undo(st, HistoryEntry { label: it.label, doc: it.doc, selection: it.selection });
         }
         if let Some((c, p)) = it.preview {

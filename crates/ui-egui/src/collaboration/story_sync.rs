@@ -110,7 +110,9 @@ pub(super) fn capture(replica: &Replica, actor: ActorId, edit: &DeferredEdit, se
     let hint = edit.before_selection.text.zip(edit.after_selection.text).and_then(|(before, after)| splice(before, after, &edit.before, &edit.after));
     let transaction = match draft.capture_reversible_text(&edit.before, &edit.after, &actor.0, sequence, hint) {
         Ok(Some(transaction)) => transaction,
-        Ok(None) | Err(Error::UnsupportedEdit) => return Ok(None),
+        // An edit across more stories than one text merge carries, such as Change All, goes as a
+        // document patch instead.
+        Ok(None) | Err(Error::UnsupportedEdit | Error::Limit) => return Ok(None),
         Err(error) => return Err(error.to_string()),
     };
     let selection = edit.after_selection.text.and_then(|selection| {
@@ -127,15 +129,18 @@ pub(super) fn rebase(
     actor: ActorId,
     pending: &VecDeque<Proposal>,
 ) -> Result<(Arc<Document>, Option<Draft>), String> {
-    if !pending.front().is_some_and(|p| p.story_transaction.is_some()) {
+    if !pending.front().is_some_and(Proposal::is_draft) {
         return Ok((confirmed.clone(), None));
     }
     let mut document = (**confirmed).clone();
     let mut visible = replica.clone();
     for proposal in pending {
         proposal.validate_story_transaction_for_protocol(replica.room_protocol())?;
-        let transaction = proposal.story_transaction.as_ref().ok_or("A story outbox also contains structural changes.")?;
-        visible.apply_automerge_text(&mut document, &actor.0, transaction).map_err(|error| error.to_string())?;
+        match &proposal.story_transaction {
+            Some(transaction) => visible.apply_automerge_text(&mut document, &actor.0, transaction).map_err(|error| error.to_string())?,
+            None if proposal.is_draft() => visible.apply(&mut document, &proposal.edits).map_err(|error| error.to_string())?,
+            None => return Err("A queued edit is waiting behind a change that needs the host first.".into()),
+        }
     }
     Ok((Arc::new(document), Some(Draft { confirmed: confirmed.clone(), visible })))
 }
@@ -191,6 +196,12 @@ fn resolve(updated: &Replica, mut selection: TextSel, anchor: &[u8], focus: &[u8
 }
 
 impl Proposal {
+    /// Shown to its author before the host confirms it, and queued behind earlier such edits:
+    /// story text and document patches. Both merge on the host instead of being declined.
+    pub(super) fn is_draft(&self) -> bool {
+        self.history_action.is_none() && (self.story_transaction.is_some() || matches!(self.edits.as_slice(), [Operation::Document { .. }]))
+    }
+
     pub(super) fn validate_story_transaction_for_protocol(&self, protocol: RoomProtocol) -> Result<(), String> {
         if let Some(transaction) = &self.story_transaction {
             if !protocol.is_automerge() || !protocol.is_supported() {
@@ -217,23 +228,43 @@ impl Proposal {
         self.story_transaction.is_some() || self.edits.iter().all(|operation| operation_story(operation).is_some())
     }
 
-    pub(super) fn conflicts_with(&self, other: &Self) -> bool {
+    /// Whether this proposal must be refused because `other`, committed after its base, changed
+    /// the same thing first. Edits by one author are already in order and never clash this way.
+    pub(super) fn conflicts_with(&self, other: &Self, same_author: bool) -> bool {
         if let Some(transaction) = &self.story_transaction {
-            return other.edits.iter().any(|edit| conflicts_with_story(transaction, edit));
+            return other.edits.iter().any(|edit| conflicts_with_story(transaction, edit, same_author));
         }
         if let Some(transaction) = &other.story_transaction {
-            return self.edits.iter().any(|edit| conflicts_with_story(transaction, edit));
+            return self.edits.iter().any(|edit| conflicts_with_story(transaction, edit, same_author));
+        }
+        if !same_author && patched_stories(&self.edits).intersection(&patched_stories(&other.edits)).next().is_some() {
+            // Whole-story patches (tables, notes) from two people would mix their fields.
+            return true;
         }
         self.edits.iter().any(|edit| other.edits.iter().any(|previous| edit.conflicts(previous)))
     }
 }
 
-fn conflicts_with_story(transaction: &StoryTransaction, edit: &Operation) -> bool {
+/// The stories a proposal's document patches rewrite.
+fn patched_stories(edits: &[Operation]) -> std::collections::BTreeSet<StoryId> {
+    edits
+        .iter()
+        .filter_map(|edit| match edit {
+            Operation::Document { patch } => Some(patch.stories()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// Typing merges with page and layer changes: a story that went with its page makes the text
+/// edit fail on its own. A document patch that rewrites the story clashes with someone else's
+/// typing in it, since the patch replaces the story's text history.
+fn conflicts_with_story(transaction: &StoryTransaction, edit: &Operation, same_author: bool) -> bool {
+    let touches = |story: &StoryId| transaction.changes.iter().any(|change| change.story == *story);
     match edit {
-        Operation::Page { .. } | Operation::Layer { .. } => true,
-        Operation::DeleteText { story, .. } | Operation::Text { story, .. } | Operation::SetTextBatchActive { story, .. } => {
-            transaction.changes.iter().any(|change| change.story == *story)
-        }
+        Operation::DeleteText { story, .. } | Operation::Text { story, .. } | Operation::SetTextBatchActive { story, .. } => touches(story),
+        Operation::Document { patch } => !same_author && patch.stories().iter().any(touches),
         _ => false,
     }
 }
@@ -249,6 +280,13 @@ impl Commit {
             return Ok(replica.inverse_reversible_text(&self.actor.0, self.proposal.sequence, transaction));
         }
         let edits = &self.proposal.edits;
+        if let [Operation::Document { .. }] = edits.as_slice() {
+            // Undo writes back what this edit replaced, wherever it still applies.
+            let before = document.clone();
+            replica.apply(document, edits).map_err(|error| error.to_string())?;
+            let inverse = designcraft_collab::document_patch::DocumentPatch::diff(document, &before).map_err(|error| error.to_string())?;
+            return Ok(Some(vec![Operation::Document { patch: Box::new(inverse) }]));
+        }
         let inverse = replica.inverse_patch_batch(document, edits).map_err(|error| error.to_string())?;
         replica.apply(document, edits).map_err(|error| error.to_string())?;
         Ok(inverse)

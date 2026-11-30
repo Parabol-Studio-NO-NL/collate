@@ -110,7 +110,6 @@ pub(crate) fn panel(app: &mut DesignApp, ui: &mut Ui) {
     );
     ui.push_id(key, |ui| draft.fields(ui, lang));
     let result = draft.request(unit).and_then(|request| request.calculate(page).map(|grid| (request, grid)));
-    let shared = app.session.is_deferring();
     let mut apply = None;
     ui.separator();
     match result {
@@ -132,17 +131,8 @@ pub(crate) fn panel(app: &mut DesignApp, ui: &mut Ui) {
         }
         Err(error) => live_label(ui, tr(lang, error)),
     }
-    if shared {
-        rtl::label(ui, tr(lang, "You can preview a grid in a shared document. Apply it in a local document."));
-    } else {
-        let scope = match spread {
-            SpreadRef::Doc(_) => "Guides apply to this page. All pages use the calculated leading, starting at the top margin.",
-            SpreadRef::Parent(_) => "Pages using this parent inherit its guides. All pages use the calculated leading, starting at the top margin.",
-        };
-        rtl::label(ui, tr(lang, scope));
-    }
     ui.data_mut(|d| d.insert_temp(key, draft));
-    if ui.add_enabled(apply.is_some() && !shared, egui::Button::new(rtl::widget(ui, tr(lang, "Apply grid")))).clicked()
+    if ui.add_enabled(apply.is_some(), egui::Button::new(rtl::widget(ui, tr(lang, "Apply grid")))).clicked()
         && let Some(r) = apply
     {
         let notice = apply_grid(app, r, spread, index, &target);

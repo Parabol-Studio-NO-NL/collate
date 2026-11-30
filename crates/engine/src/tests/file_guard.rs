@@ -31,6 +31,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "the host selects a dedicated collaboration directory from its local profile, as for recovery; filenames derive from fixed-length local record IDs and peers or automation commands cannot supply storage paths",
     ),
     (
+        "ui-egui/src/collaboration/team.rs",
+        "reads and writes one fixed file, this computer's key for its team hub, beside the profile's own Recovery folder; neither the hub, peers nor automation commands can supply the path",
+    ),
+    (
         "engine/src/cmd/package.rs",
         "`OutputRoot` checks the folder against the write root before it creates anything and then only writes inside it. Its reads are of the font files that draw the document's text (installed fonts and the `Document Fonts` folder), never of a path a command names",
     ),
