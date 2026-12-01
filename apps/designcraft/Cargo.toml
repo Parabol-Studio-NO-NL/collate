@@ -49,7 +49,7 @@ winsafe = { version = "0.0.29", default-features = false, features = ["user"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 # The same winit as eframe; only the native termination opt-in is used.
 winit = { version = "0.30", default-features = false }
-muda = { version = "0.21", default-features = false }
+muda = { version = "0.22", default-features = false }
 # The input context, to drop the IME's marked text when the Type tool ends a composition. The
 # versions muda uses, through safe methods. `NSPasteboard`: the pasteboard's change count, which
 # tells Paste whether anything was copied since an object Copy (src/clipboard_image.rs).
@@ -64,7 +64,7 @@ craft-window = { workspace = true }
 # PdfCraft and WordCraft) registers the handler behind a safe API (Objective-C interop needs unsafe,
 # which the workspace forbids). Pinned exactly: review the diff before bumping.
 fmv-macos-events = "=0.1.0"
-sparkle-updater = { version = "=0.1.0", optional = true }
+sparkle-updater = { version = "=0.2.0", optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Native GNOME/Wayland controls without a bundled title font.
